@@ -1,5 +1,7 @@
 # tkwind
 
+![tkwind logo](https://raw.githubusercontent.com/AhmedSamehGad/tkwind/main/assets/logo/tkwind-A1-navy-tile/tkwind-A1-navy-tile-512.png)
+
 Tailwind-style class strings for Tkinter widgets.
 
 You write `bg-slate-900 p-4 text-sm font-bold`, tkwind turns it into `bg`, `fg`, `font`
