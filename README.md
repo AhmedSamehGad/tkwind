@@ -9,6 +9,11 @@ and padding options on the widget, and when the window is resized it re-applies 
 It is one module, it has no dependencies, and it styles both classic `tk` widgets and
 `ttk` widgets from the same class string.
 
+## Links
+
+- DevStorm: [devstorm.dev](https://devstorm.dev)
+- Portfolio: [ahmedgad.devstorm.dev](https://ahmedgad.devstorm.dev)
+
 ## Install
 
 ```
