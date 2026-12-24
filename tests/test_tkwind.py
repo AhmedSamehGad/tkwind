@@ -1,0 +1,703 @@
+"""Tests for tkwind. They open a real Tk window, so they need a display.
+
+    python -m unittest discover -s tests -v
+
+On a headless machine run them under a virtual display:
+
+    xvfb-run -a python -m unittest discover -s tests -v
+"""
+
+import os
+import re
+import sys
+import unittest
+import warnings
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import tkinter as tk  # noqa: E402
+from tkinter import ttk  # noqa: E402
+
+import tkwind as uc  # noqa: E402
+
+
+def setUpModule():
+    global ROOT
+    try:
+        ROOT = tk.Tk()
+    except tk.TclError as error:  # no display: nothing here can run
+        raise unittest.SkipTest(f"no display for Tk: {error}")
+    ROOT.geometry("600x400+0+0")
+
+
+def tearDownModule():
+    try:
+        ROOT.destroy()
+    except tk.TclError:
+        pass
+
+
+def fresh(bg="bg-slate-100", size=(400, 200)):
+    """A styled page frame to hang widgets on, emptied between tests."""
+    for child in ROOT.winfo_children():
+        child.destroy()
+    page = tk.Frame(ROOT, width=size[0], height=size[1])
+    page.pack_propagate(False)
+    uc.apply(page, bg)
+    page.pack()
+    ROOT.update()
+    return page
+
+
+class ParseTests(unittest.TestCase):
+    """The class-string side, which rounding must not disturb."""
+
+    def test_rounded_scale(self):
+        self.assertEqual(uc.parse("rounded")["rounded"], 4)
+        self.assertEqual(uc.parse("rounded-sm")["rounded"], 2)
+        self.assertEqual(uc.parse("rounded-md")["rounded"], 6)
+        self.assertEqual(uc.parse("rounded-lg")["rounded"], 8)
+        self.assertEqual(uc.parse("rounded-xl")["rounded"], 12)
+        self.assertEqual(uc.parse("rounded-2xl")["rounded"], 16)
+        self.assertEqual(uc.parse("rounded-3xl")["rounded"], 24)
+        self.assertEqual(uc.parse("rounded-full")["rounded"], 9999)
+
+    def test_rounded_arbitrary(self):
+        self.assertEqual(uc.parse("rounded-[10]")["rounded"], 10)
+
+    def test_unknown_rounded_is_rejected(self):
+        with self.assertRaises(uc.UnknownUtility):
+            uc.parse("rounded-9xl")
+
+    def test_rounded_combines_with_fill_and_border(self):
+        style = uc.parse("bg-white rounded-xl border border-slate-200 p-6")
+        self.assertEqual(style["bg"], "#ffffff")
+        self.assertEqual(style["rounded"], 12)
+        self.assertEqual(style["border_width"], 1)
+        self.assertEqual(style["border_color"], "#e2e8f0")
+        self.assertEqual(style["padx"], 24)
+        self.assertEqual(style["pady"], 24)
+
+    def test_breakpoints_still_resolve(self):
+        style = uc.parse("text-sm md:text-xl lg:bg-slate-800")
+        self.assertEqual(style["font_size"], 14)
+        self.assertEqual(uc._resolve(style, 767)["font_size"], 14)
+        self.assertEqual(uc._resolve(style, 768)["font_size"], 20)
+        self.assertEqual(uc._resolve(style, 1100)["bg"], "#1e293b")
+
+    def test_rounded_under_a_breakpoint(self):
+        style = uc.parse("rounded-none lg:rounded-3xl")
+        self.assertEqual(uc._resolve(style, 900)["rounded"], 0)
+        self.assertEqual(uc._resolve(style, 1100)["rounded"], 24)
+
+
+class CornerMaskTests(unittest.TestCase):
+    """What apply() actually puts on screen."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def card(self, classes, width=200, height=120):
+        frame = tk.Frame(self.page, width=width, height=height)
+        frame.pack_propagate(False)
+        uc.apply(frame, classes)
+        frame.pack(padx=20, pady=20)
+        ROOT.update()
+        return frame
+
+    def test_four_masks_for_a_rounded_widget(self):
+        frame = self.card("bg-white rounded-xl")
+        state = frame._uc_round
+        self.assertEqual(sorted(state["corners"]), ["ne", "nw", "se", "sw"])
+        for canvas in state["corners"].values():
+            self.assertTrue(canvas.winfo_exists())
+
+    def test_masks_sit_on_the_widget_corners(self):
+        frame = self.card("bg-white rounded-xl p-6")
+        ROOT.update()
+        corners = frame._uc_round["corners"]
+        self.assertEqual((corners["nw"].winfo_x(), corners["nw"].winfo_y()), (0, 0))
+        self.assertEqual((corners["ne"].winfo_x(), corners["ne"].winfo_y()), (188, 0))
+        self.assertEqual((corners["sw"].winfo_x(), corners["sw"].winfo_y()), (0, 108))
+        self.assertEqual((corners["se"].winfo_x(), corners["se"].winfo_y()), (188, 108))
+        for canvas in corners.values():
+            self.assertEqual((canvas.winfo_width(), canvas.winfo_height()), (12, 12))
+
+    def test_no_masks_without_a_radius(self):
+        frame = self.card("bg-white border border-slate-200")
+        self.assertIsNone(getattr(frame, "_uc_round", None))
+
+    def test_masks_are_removed_when_the_radius_goes(self):
+        frame = self.card("bg-white rounded-lg")
+        masks = list(frame._uc_round["corners"].values())
+        uc.apply(frame, "bg-white")
+        self.assertIsNone(frame._uc_round)
+        for canvas in masks:
+            self.assertFalse(canvas.winfo_exists())
+
+    def test_masks_are_removed_with_the_widget(self):
+        frame = self.card("bg-white rounded-lg")
+        masks = list(frame._uc_round["corners"].values())
+        frame.destroy()
+        ROOT.update()
+        for canvas in masks:
+            self.assertFalse(canvas.winfo_exists())
+
+    def test_a_container_keeps_its_masks_under_its_children(self):
+        frame = self.card("bg-white rounded-2xl p-4")
+        self.assertTrue(frame._uc_round["inside"])
+        for canvas in frame._uc_round["corners"].values():
+            self.assertIs(canvas.master, frame)
+
+    def test_a_label_keeps_its_masks_above_itself(self):
+        label = tk.Label(self.page, text="pill")
+        uc.apply(label, "bg-sky-100 fg-sky-700 px-3 py-1 rounded-full")
+        label.pack(pady=10)
+        ROOT.update()
+        self.assertFalse(label._uc_round["inside"])
+        for canvas in label._uc_round["corners"].values():
+            self.assertIs(canvas.master, self.page)
+
+    def test_radius_is_clamped_to_half_the_widget(self):
+        frame = self.card("bg-white rounded-3xl", width=30, height=30)
+        self.assertEqual(frame._uc_round["radius"], 15)
+
+    def test_rounded_full_tracks_the_widget_size(self):
+        frame = self.card("bg-white rounded-full", width=200, height=200)
+        ROOT.update()
+        self.assertEqual(frame._uc_round["radius"], 100)
+        frame.configure(width=120, height=120)
+        ROOT.update()
+        uc._refresh_round(frame)          # what the debounced <Configure> calls
+        ROOT.update()
+        self.assertEqual(frame._uc_round["radius"], 60)
+        for canvas in frame._uc_round["corners"].values():
+            self.assertEqual(canvas.winfo_width(), 60)
+
+    def test_a_breakpoint_repaints_the_corners_for_a_new_parent_colour(self):
+        uc.apply(self.page, "bg-slate-100 lg:bg-slate-900")
+        frame = self.card("bg-white rounded-xl")
+        self.assertEqual(frame._uc_round["under"], "#f1f5f9")
+        ROOT._uc_width = 1100
+        uc._refresh(ROOT)                 # what the debounced <Configure> calls
+        self.assertEqual(frame._uc_round["under"], "#0f172a")
+
+    def test_a_window_is_not_rounded(self):
+        uc.apply(ROOT, "bg-slate-50 rounded-xl")
+        self.assertIsNone(getattr(ROOT, "_uc_round", None))
+        uc.apply(ROOT, "bg-slate-50")
+
+    def test_transparent_fill_falls_back_to_the_widget_colour(self):
+        # bg-transparent paints nothing, so the widget keeps its own background and
+        # that is the colour the corner masks have to match.
+        frame = self.card("bg-transparent rounded-xl")
+        self.assertEqual(frame._uc_round["radius"], 12)
+        for canvas in frame._uc_round["corners"].values():
+            self.assertEqual(str(canvas.cget("bg")), frame.cget("bg"))
+
+
+class PlatformColourTests(unittest.TestCase):
+    """Tk colour names differ per platform, and Pillow cannot parse them."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def system_colour(self, widget):
+        """A colour name this platform's Tk knows. On Windows that is SystemButtonFace."""
+        for name in ("SystemButtonFace", "SystemWindow", "gray75"):
+            try:
+                widget.winfo_rgb(name)
+                return name
+            except tk.TclError:
+                continue
+        self.skipTest("Tk knows no colour names on this platform")
+
+    def test_a_colour_name_becomes_rgb(self):
+        self.assertRegex(uc._rgb(self.page, self.system_colour(self.page)),
+                         r"^#[0-9a-f]{6}$")
+
+    def frame(self, bg=None):
+        frame = tk.Frame(self.page, width=180, height=100)
+        frame.pack_propagate(False)
+        if bg:
+            frame.configure(bg=bg)
+        uc.apply(frame, "rounded-lg")
+        frame.pack(pady=6)
+        ROOT.update()
+        uc._refresh_round(frame)          # what the debounced <Configure> runs
+        ROOT.update()
+        return frame
+
+    def test_a_default_background_widget_rounds(self):
+        # No bg class: the fill falls back to whatever Tk says the widget's
+        # background is, which is a name rather than hex on Windows.
+        frame = self.frame()
+        self.assertRegex(frame._uc_round["fill"], r"^#[0-9a-f]{6}$")
+        self.assertEqual(sorted(frame._uc_round["corners"]), ["ne", "nw", "se", "sw"])
+
+    def test_a_widget_filled_with_a_system_colour_rounds(self):
+        frame = self.frame(bg=self.system_colour(self.page))
+        self.assertRegex(frame._uc_round["fill"], r"^#[0-9a-f]{6}$")
+        for canvas in frame._uc_round["corners"].values():
+            self.assertTrue(canvas.winfo_exists())
+
+    def test_the_colour_behind_is_rgb_too(self):
+        name = self.system_colour(self.page)
+        holder = tk.Frame(self.page)
+        holder.configure(bg=name)
+        holder.pack(pady=6)
+        label = tk.Label(holder, text="on a system colour")
+        uc.apply(label, "bg-white rounded-lg")
+        label.pack(pady=6)
+        ROOT.update()
+        self.assertRegex(label._uc_round["under"], r"^#[0-9a-f]{6}$")
+
+    def test_a_border_colour_name_becomes_rgb(self):
+        name = self.system_colour(self.page)
+        label = tk.Label(self.page, text="bordered")
+        uc.apply(label, "bg-white rounded-lg border")
+        label.pack(pady=6)
+        ROOT.update()
+        label._uc_resolved["border_color"] = name
+        uc._apply_round(label, label._uc_resolved)
+        ROOT.update()
+        self.assertRegex(label._uc_round["border"], r"^#[0-9a-f]{6}$")
+
+    def test_masks_settle_on_the_first_real_geometry(self):
+        window = tk.Toplevel(ROOT)
+        window.geometry("320x220+0+0")
+        page = tk.Frame(window)
+        uc.apply(page, "bg-slate-100")
+        page.pack(fill="both", expand=True)
+        card = tk.Frame(page, width=200, height=120)
+        card.pack_propagate(False)
+        uc.apply(card, "bg-white rounded-xl")     # styled before it has a width
+        card.pack(padx=10, pady=10)
+        window.update()                            # first real geometry
+        uc._refresh_round(card)                    # what the debounced <Configure> runs
+        window.update()
+        state = card._uc_round
+        radius = state["radius"]
+        self.assertEqual(radius, 12)
+        for canvas in state["corners"].values():
+            self.assertEqual((canvas.winfo_width(), canvas.winfo_height()),
+                             (radius, radius))
+        ne = state["corners"]["ne"]
+        # A container's masks are its own children, so this is card-relative
+        self.assertEqual(ne.winfo_x(), card.winfo_width() - radius)
+        window.destroy()
+
+
+class RoundBorderTests(unittest.TestCase):
+    """One border, drawn by tkwind: native frames off, arcs and straight runs on."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def label(self, classes="bg-white fg-slate-900 rounded-xl border border-slate-300"):
+        widget = tk.Label(self.page, text="bordered")
+        uc.apply(widget, classes)
+        widget.pack(pady=6)
+        ROOT.update()
+        return widget
+
+    def test_a_tk_widget_draws_no_native_frame(self):
+        label = self.label()
+        self.assertEqual(int(label.cget("bd")), 0)
+        self.assertEqual(str(label.cget("relief")), "flat")
+        self.assertEqual(int(label.cget("highlightthickness")), 0)
+
+    def test_a_ttk_widget_draws_no_native_frame(self):
+        button = ttk.Button(self.page, text="bordered")
+        uc.apply(button, "bg-white fg-slate-700 rounded-xl border border-slate-300")
+        button.pack(pady=6)
+        ROOT.update()
+        style = ttk.Style(button)
+        name = button.cget("style")
+        self.assertEqual(int(style.lookup(name, "borderwidth") or 0), 0)
+        self.assertEqual(str(style.lookup(name, "relief")), "flat")
+
+    def test_a_widget_without_rounded_keeps_its_own_border(self):
+        label = self.label("bg-white fg-slate-900 border border-slate-300")
+        self.assertNotEqual(int(label.cget("highlightthickness")), 0)
+
+    def test_the_straight_runs_are_drawn_between_the_arcs(self):
+        label = self.label()
+        state = label._uc_round
+        radius = state["radius"]
+        mapped = {name: canvas for name, canvas in state["edges"].items()
+                  if canvas.winfo_ismapped()}
+        self.assertEqual(sorted(mapped), ["bottom", "left", "right", "top"])
+        for canvas in mapped.values():
+            self.assertEqual(str(canvas.cget("bg")), "#cbd5e1")     # slate-300
+        # A label's masks live in its parent, so positions are relative to that
+        origin_x, origin_y = label.winfo_x(), label.winfo_y()
+        top = mapped["top"]
+        self.assertEqual((top.winfo_x() - origin_x, top.winfo_y() - origin_y),
+                         (radius, 0))
+        self.assertEqual(top.winfo_width(), label.winfo_width() - 2 * radius)
+        self.assertEqual(top.winfo_height(), 1)
+        left = mapped["left"]
+        self.assertEqual((left.winfo_x() - origin_x, left.winfo_y() - origin_y),
+                         (0, radius))
+        self.assertEqual(left.winfo_height(), label.winfo_height() - 2 * radius)
+
+    def test_no_runs_without_a_border(self):
+        label = self.label("bg-white rounded-xl")
+        self.assertFalse(any(canvas.winfo_ismapped()
+                             for canvas in label._uc_round["edges"].values()))
+
+    def test_the_runs_go_when_the_border_goes(self):
+        label = self.label()
+        self.assertTrue(label._uc_round["edges"]["top"].winfo_ismapped())
+        uc.apply(label, "bg-white rounded-xl")
+        ROOT.update()
+        self.assertFalse(label._uc_round["edges"]["top"].winfo_ismapped())
+
+
+@unittest.skipIf(uc._Image is None, "Pillow is not installed")
+class CornerImageTests(unittest.TestCase):
+    """The mask itself: shape, colours, and the two painters."""
+
+    def test_corner_pixels(self):
+        image = uc._corner_image(16, 0, "#ffffff", "#f1f5f9", "#ffffff", "nw")
+        self.assertEqual(image.size, (16, 16))
+        # Outside the arc is the colour behind the widget, inside it is the fill
+        self.assertEqual(image.getpixel((0, 0)), (241, 245, 249))
+        self.assertEqual(image.getpixel((15, 15)), (255, 255, 255))
+
+    def test_each_corner_is_mirrored(self):
+        args = (16, 0, "#ffffff", "#f1f5f9", "#ffffff")
+        spots = {"nw": (0, 0), "ne": (15, 0), "sw": (0, 15), "se": (15, 15)}
+        for corner, spot in spots.items():
+            image = uc._corner_image(*args, corner)
+            self.assertEqual(image.getpixel(spot), (241, 245, 249), corner)
+            self.assertEqual(image.getpixel((15 - spot[0], 15 - spot[1])),
+                             (255, 255, 255), corner)
+
+    def test_border_ring_is_in_the_border_colour(self):
+        image = uc._corner_image(16, 2, "#ffffff", "#f1f5f9", "#2563eb", "nw")
+        # The ring runs along the arc, so it crosses the diagonal a few pixels in
+        diagonal = [image.getpixel((x, x)) for x in range(16)]
+        blue = [p for p in diagonal if p[2] > 200 and p[0] < 120]
+        self.assertTrue(blue, f"no border pixels on the diagonal: {diagonal}")
+        # ... and the outside of the corner is the colour behind the widget
+        self.assertEqual(image.getpixel((0, 0)), (241, 245, 249))
+        self.assertEqual(image.getpixel((15, 15)), (255, 255, 255))
+
+    def test_edges_are_antialiased(self):
+        image = uc._corner_image(24, 0, "#ffffff", "#000000", "#ffffff", "nw")
+        along = [image.getpixel((x, 0)) for x in range(24)]
+        between = [p for p in along if p not in ((255, 255, 255), (0, 0, 0))]
+        self.assertTrue(between, "no blended pixels along the arc")
+
+    def test_canvas_fallback_draws_items(self):
+        page = fresh()
+        frame = tk.Frame(page, width=160, height=100)
+        frame.pack_propagate(False)
+        uc.apply(frame, "bg-white rounded-xl border border-slate-300")
+        frame.pack()
+        ROOT.update()
+        previous = uc.ROUND_BACKEND
+        uc.ROUND_BACKEND = "canvas"
+        try:
+            uc._apply_round(frame, frame._uc_resolved)
+            for canvas in frame._uc_round["corners"].values():
+                # The corner is the outside-the-arc polygon plus the border ring
+                kinds = {canvas.type(item) for item in canvas.find_all()}
+                self.assertEqual(kinds, {"polygon"})
+                self.assertEqual(len(canvas.find_all()), 2)
+        finally:
+            uc.ROUND_BACKEND = previous
+            uc._apply_round(frame, frame._uc_resolved)
+        if previous == "image":
+            for canvas in frame._uc_round["corners"].values():
+                kinds = {canvas.type(item) for item in canvas.find_all()}
+                self.assertEqual(kinds, {"image"})
+
+    def test_backend_is_reported(self):
+        self.assertIn(uc.rounded_backend(),
+                      ("image", "canvas", "canvas-no-imagetk"))
+
+
+class RoundPaddingTests(unittest.TestCase):
+    """A rounded text widget gets the radius as padding, so the cut misses the text."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.ROUND_PADDING = True
+
+    def label(self, text="Tight", classes="bg-white fg-slate-900 rounded-xl"):
+        widget = tk.Label(self.page, text=text)
+        uc.apply(widget, classes)
+        widget.pack(pady=6)
+        ROOT.update()
+        return widget
+
+    def pad(self, widget):
+        return uc._pixels(widget, "padx"), uc._pixels(widget, "pady")
+
+    def ttk_pad(self, widget):
+        """The padding a ttk widget got through its style, in pixels."""
+        raw = widget.tk.call("ttk::style", "lookup", widget.cget("style"), "-padding")
+        parts = [int(number) for number in re.findall(r"\d+", str(raw))] or [0]
+        return parts[0], parts[-1]
+
+    def assert_text_clears_the_masks(self, widget):
+        """A mask is an opaque square of side r, so the text has to stay out of it."""
+        radius = widget._uc_round["radius"]
+        padx, pady = self.pad(widget)
+        self.assertTrue(padx >= radius or pady >= radius,
+                        f"text at ({padx}, {pady}) meets a {radius}px mask")
+
+    def test_a_label_gets_the_radius_as_padding(self):
+        label = self.label(classes="bg-white fg-slate-900 rounded-xl")
+        self.assertEqual(self.pad(label), (12, 12))
+        self.assertEqual(label._uc_round["radius"], 12)
+
+    def test_a_classic_button_gets_the_radius_as_padding(self):
+        button = tk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white rounded-lg")
+        button.pack(pady=6)
+        ROOT.update()
+        self.assertEqual(self.pad(button), (8, 8))
+
+    def test_a_ttk_button_gets_the_radius_through_its_style(self):
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-emerald-600 fg-white rounded-xl")
+        button.pack(pady=6)
+        ROOT.update()
+        self.assertEqual(self.ttk_pad(button), (12, 12))
+
+    def test_generous_padding_is_left_alone(self):
+        label = self.label(classes="bg-white rounded-lg px-6 py-6")
+        self.assertEqual(self.pad(label), (24, 24))
+
+    def test_padding_is_only_ever_raised(self):
+        label = self.label(classes="bg-white rounded-3xl")
+        self.assertEqual(self.pad(label), (24, 24))
+        uc.apply(label, "bg-white rounded-3xl p-2")
+        ROOT.update()
+        self.assertEqual(self.pad(label), (24, 24))
+
+    def test_the_switch_keeps_your_own_padding(self):
+        uc.ROUND_PADDING = False
+        label = self.label(classes="bg-white rounded-xl")
+        self.assertEqual(self.pad(label), (1, 1))
+        uc.ROUND_PADDING = True
+        uc.apply(label, "bg-white rounded-xl")
+        ROOT.update()
+        self.assertEqual(self.pad(label), (12, 12))
+
+    def test_removing_the_radius_puts_the_padding_back(self):
+        label = self.label(classes="bg-white rounded-xl")
+        self.assertEqual(self.pad(label), (12, 12))
+        uc.apply(label, "bg-white")
+        ROOT.update()
+        self.assertEqual(self.pad(label), (1, 1))
+        self.assertIsNone(getattr(label, "_uc_round", None))
+
+    def test_a_container_keeps_its_own_padding(self):
+        frame = tk.Frame(self.page, width=160, height=100)
+        frame.pack_propagate(False)
+        uc.apply(frame, "bg-white rounded-3xl p-2")
+        frame.pack(pady=6)
+        ROOT.update()
+        self.assertEqual(self.pad(frame), (8, 8))
+
+    def test_a_label_without_a_radius_is_untouched(self):
+        label = self.label(classes="bg-white fg-slate-900 p-1")
+        self.assertEqual(self.pad(label), (4, 4))
+
+    def test_the_text_clears_the_masks(self):
+        for classes in ("bg-white rounded-xl", "bg-white rounded-3xl",
+                        "bg-white rounded-full", "bg-white rounded-sm"):
+            label = self.label(classes="bg-white fg-slate-900 " + classes)
+            self.assert_text_clears_the_masks(label)
+            label.destroy()
+
+    def test_a_pill_keeps_its_height_and_widens_instead(self):
+        label = self.label(classes="bg-sky-100 fg-sky-700 text-xs px-3 py-1 rounded-full")
+        radius = label._uc_round["radius"]
+        padx, pady = self.pad(label)
+        self.assertEqual(pady, 4)                 # the vertical padding is yours
+        self.assertGreaterEqual(padx, radius)     # the ends are cleared sideways
+        self.assert_text_clears_the_masks(label)
+
+    def test_a_tiny_widget_with_rounded_full_clamps_the_radius(self):
+        label = tk.Label(self.page, text="8")
+        uc.apply(label, "bg-slate-900 fg-white rounded-full")
+        label.pack(pady=6)
+        ROOT.update()
+        radius = label._uc_round["radius"]
+        self.assertLessEqual(radius, min(label.winfo_width(), label.winfo_height()) // 2)
+        self.assert_text_clears_the_masks(label)
+
+    def test_rounded_full_follows_the_widget_when_it_grows(self):
+        box = tk.Frame(self.page, width=80, height=60)
+        box.pack_propagate(False)
+        uc.apply(box, "bg-slate-200")
+        box.pack(pady=6)
+        label = tk.Label(box, text="8")
+        uc.apply(label, "bg-white rounded-full")
+        label.pack(fill="both", expand=True)
+        ROOT.update()
+        small = label._uc_round["radius"], self.pad(label)[0]
+        box.configure(width=240, height=120)
+        ROOT.update()
+        uc._refresh_round(label)          # what the debounced <Configure> calls
+        ROOT.update()
+        large = label._uc_round["radius"], self.pad(label)[0]
+        self.assertGreater(large[0], small[0])
+        self.assertGreaterEqual(large[1], large[0])
+        self.assert_text_clears_the_masks(label)
+
+
+class MissingImageTkTests(unittest.TestCase):
+    """Pillow without ImageTk has to say so, once, and keep working."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_it_warns_once_and_names_the_cause(self):
+        previous, warned = uc.ROUND_BACKEND, uc._IMAGETK_WARNED
+        uc.ROUND_BACKEND, uc._IMAGETK_WARNED = "canvas-no-imagetk", False
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                first = tk.Frame(self.page, width=120, height=60)
+                first.pack_propagate(False)
+                uc.apply(first, "bg-white rounded-lg")
+                first.pack()
+                second = tk.Frame(self.page, width=120, height=60)
+                second.pack_propagate(False)
+                uc.apply(second, "bg-white rounded-lg")
+                second.pack()
+                ROOT.update()
+            self.assertEqual(len(caught), 1, [str(w.message) for w in caught])
+            message = str(caught[0].message)
+            self.assertIn("ImageTk", message)
+            self.assertIn("python3-pil.imagetk", message)
+            # ... and the corners are still drawn, with Canvas items
+            for canvas in first._uc_round["corners"].values():
+                kinds = {canvas.type(item) for item in canvas.find_all()}
+                self.assertIn("polygon", kinds)
+        finally:
+            uc.ROUND_BACKEND, uc._IMAGETK_WARNED = previous, warned
+
+    def test_the_backend_name_tells_the_two_apart(self):
+        previous = uc.ROUND_BACKEND
+        try:
+            uc.ROUND_BACKEND = "canvas-no-imagetk"
+            self.assertEqual(uc.rounded_backend(), "canvas-no-imagetk")
+            uc.ROUND_BACKEND = "canvas"
+            self.assertEqual(uc.rounded_backend(), "canvas")
+        finally:
+            uc.ROUND_BACKEND = previous
+
+
+class InteractionTests(unittest.TestCase):
+    """Hover repaints the corners, and the widget underneath still works."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_hover_changes_the_mask_colour(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 rounded-lg hover-bg-blue-700")
+        button.pack(pady=10)
+        ROOT.update()
+        corner = button._uc_round["corners"]["nw"]
+        self.assertEqual(str(corner.cget("bg")), "#2563eb")
+        enter, leave = button._uc_hover
+        enter()
+        self.assertEqual(str(corner.cget("bg")), "#1d4ed8")
+        leave()
+        self.assertEqual(str(corner.cget("bg")), "#2563eb")
+
+    def test_hover_survives_the_pointer_being_inside(self):
+        label = tk.Label(self.page, text="pill")
+        uc.apply(label, "bg-white px-3 py-1 rounded-full hover-bg-slate-100")
+        label.pack(pady=10)
+        ROOT.update()
+        calls = []
+        label._uc_hover = (lambda: calls.append("in"), lambda: calls.append("out"))
+        # Moving onto a corner mask sends the widget a Leave with the pointer still
+        # inside it; that must not undo the hover.
+        inside = uc._pointer_inside
+        uc._pointer_inside = lambda _widget: True
+        try:
+            uc._hover_leave(label)
+        finally:
+            uc._pointer_inside = inside
+        self.assertEqual(calls, [])
+        uc._pointer_inside = lambda _widget: False
+        try:
+            uc._hover_leave(label)
+        finally:
+            uc._pointer_inside = inside
+        self.assertEqual(calls, ["out"])
+
+    def test_click_on_a_mask_reaches_the_widget(self):
+        pressed = []
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 rounded-lg")
+        button.bind("<Button-1>", lambda _event: pressed.append(1))
+        button.pack(pady=10)
+        ROOT.update()
+        corner = button._uc_round["corners"]["nw"]
+        corner.event_generate("<Button-1>", x=1, y=1)
+        ROOT.update()
+        self.assertEqual(pressed, [1])
+
+
+class RegressionTests(unittest.TestCase):
+    """The parts that were already there and must keep working."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_plain_styling_is_unchanged(self):
+        label = tk.Label(self.page, text="hi")
+        style = uc.apply(label, "bg-white fg-slate-900 text-xl font-bold pb-2")
+        self.assertEqual(label.cget("bg"), "#ffffff")
+        self.assertEqual(label.cget("fg"), "#0f172a")
+        self.assertEqual(style["font_size"], 20)
+        self.assertEqual(style["pady"], 8)
+
+    def test_flex_row_still_packs(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row gap-2 bg-white")
+        row.pack(fill="x")
+        for name in ("one", "two"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white")
+        ROOT.update()
+        self.assertEqual(len(row.pack_slaves()), 2)
+
+    def test_wrap_ignores_the_corner_masks(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row flex-wrap gap-2 bg-white w-full")
+        row.pack(fill="x")
+        for name in ("one", "two", "three"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white px-2 py-1 rounded-lg")
+        ROOT.update()
+        placed = [child for child in row.winfo_children()
+                  if child.winfo_manager() == "place" and not uc._is_overlay(child)]
+        self.assertEqual(len(placed), 3)
+
+    def test_the_bundled_demo_builds(self):
+        demo, widgets = uc.build_demo()
+        try:
+            demo.update()
+            self.assertTrue(widgets["card"].winfo_exists())
+            self.assertEqual(widgets["card"].winfo_width() > 1, True)
+        finally:
+            demo.destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()

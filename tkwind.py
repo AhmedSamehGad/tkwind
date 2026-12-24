@@ -4,7 +4,8 @@ Tailwind-style utility classes for Tkinter.
     import tkwind as uc
     uc.apply(button, "bg-blue-600 fg-white px-4 py-2 text-sm font-bold hover-bg-blue-700")
 
-Tk cannot round corners or draw shadows, so rounded-* is parsed but paints nothing.
+rounded-* paints real rounded corners: four corner masks over the widget, drawn as
+antialiased images when Pillow is installed and as Canvas items when it is not.
 See README.md for the full explanation.
 """
 
@@ -12,13 +13,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
+import warnings
 import weakref
 import tkinter as tk
 from tkinter import ttk
 from tkinter import font as tkfont
 
 # Keep in step with pyproject.toml when the version changes
-__version__ = "0.1.0"
+__version__ = "0.1.3"
 
 # Theme: Tailwind v3.4 defaults, all values in pixels (1rem = 16px)
 THEME = {
@@ -170,6 +174,116 @@ BREAKPOINTS = (("md", 768), ("lg", 1024), ("xl", 1280), ("2xl", 1536))
 
 # A resize is re-evaluated once this many milliseconds after the last Configure
 RESIZE_DEBOUNCE_MS = 120
+
+# Rounded corners: Tk cannot antialias a Canvas polygon and cannot clip a widget's
+# own rectangle, so a rounded widget gets four corner masks. Each mask is a small
+# Canvas over one corner, inside the widget's parent, painting the area outside the
+# corner arc in the colour of whatever sits behind the widget. The widget keeps its
+# own background, its text and its children; only its four corners are repainted.
+#
+# Pillow draws each mask as an antialiased image and comes with tkwind. If it is
+# missing or fails to import, the same shape is drawn with Canvas items instead:
+# right geometry, hard pixel edges. That is a safety net, not a second look.
+#
+# ImageTk is imported on its own because some distro packages ship Pillow without
+# it: on Ubuntu, python3-pil has no ImageTk, python3-pil.imagetk has it. Treating
+# that as "no Pillow" would give a user jagged corners on a machine where Pillow
+# is installed and they have no way to see why, so it is reported as its own case.
+try:
+    from PIL import Image as _Image
+    from PIL import ImageDraw as _ImageDraw
+except Exception:  # noqa: BLE001 - a broken Pillow install is the same as no Pillow
+    _Image = _ImageDraw = None
+
+try:
+    from PIL import ImageTk as _ImageTk
+except Exception:  # noqa: BLE001 - includes "Pillow is there, ImageTk is not"
+    _ImageTk = None
+
+# Pillow moved the resampling constants; both spellings are in the wild.
+# A box filter averages the supersampled corner without the halo a sharper
+# filter rings around the arc.
+_RESAMPLE = getattr(_Image, "Resampling", _Image)
+_DOWNSCALE = getattr(_RESAMPLE, "BOX", None) or getattr(_RESAMPLE, "LANCZOS", None)
+
+# rounded-full is stored as a huge radius and resolved against the widget's size
+_FULL_RADIUS = THEME["radius"]["full"]
+
+# The straight runs of a border, one per side
+_EDGES = ("top", "bottom", "left", "right")
+
+# One mask per corner, placed against the widget it belongs to
+_CORNERS = {
+    "nw": ("nw", 0.0, 0.0),
+    "ne": ("ne", 1.0, 0.0),
+    "sw": ("sw", 0.0, 1.0),
+    "se": ("se", 1.0, 1.0),
+}
+
+# Rendered corner images, keyed by everything they depend on
+_ROUND_CACHE = {}
+_ROUND_CACHE_LIMIT = 256
+
+
+def _round_backend():
+    forced = os.environ.get("TKWIND_ROUND_BACKEND", "").strip().lower()
+    if forced == "canvas":
+        return "canvas"
+    if _Image is None:
+        return "canvas"
+    if _ImageTk is None:
+        return "canvas-no-imagetk"
+    return "image"
+
+
+# Which painter this machine is using, decided once at import
+ROUND_BACKEND = _round_backend()
+
+# A corner cut is a quarter circle, so text that starts closer to an edge than
+# the radius can land inside it. tkwind raises a text widget's padding to the
+# radius so the class string alone is enough; TKWIND_ROUND_PADDING=0 turns that
+# off and keeps the padding you set, corners reaching the text and all.
+ROUND_PADDING = os.environ.get("TKWIND_ROUND_PADDING", "1").strip().lower() not in (
+    "0", "off", "false", "no")
+
+# Set the first time a rounded widget is drawn without ImageTk, so the note is
+# printed once and not once per widget.
+_IMAGETK_WARNED = False
+
+
+def _warn_missing_imagetk():
+    global _IMAGETK_WARNED
+    if _IMAGETK_WARNED:
+        return
+    _IMAGETK_WARNED = True
+    warnings.warn(
+        "tkwind: Pillow is installed but PIL.ImageTk is not, so rounded corners "
+        "are drawn without antialiasing. Some distro packages split ImageTk into "
+        "its own package (Ubuntu: python3-pil.imagetk); a pip install of Pillow "
+        "includes it.",
+        RuntimeWarning,
+        # Point at the caller's apply(): _apply_round, _apply_style, apply
+        stacklevel=5,
+    )
+
+
+def rounded_backend():
+    """Return the painter rounded corners are using on this machine.
+
+    Three values, because two of them look the same and have different causes:
+
+    "image"             Pillow drew the corners, antialiased. What a normal
+                        ``pip install tkwind`` gets.
+    "canvas"            Pillow is not installed (or TKWIND_ROUND_BACKEND=canvas
+                        forced it), so the shape is drawn with Canvas items:
+                        right geometry, hard pixel edges.
+    "canvas-no-imagetk" Pillow is installed but PIL.ImageTk is not, which some
+                        distro packages split out. Also Canvas items, and tkwind
+                        warns once when it first draws a rounded corner.
+
+    Nothing else about your code changes; the shape is the same either way.
+    """
+    return ROUND_BACKEND
 
 
 class UnknownUtility(ValueError):
@@ -436,6 +550,23 @@ def _paintable(color):
     return bool(color) and color != "transparent"
 
 
+def _rgb(widget, color):
+    """Any colour Tk knows, as #rrggbb.
+
+    Tk hands back names as well as hex. On Windows a widget's default background is
+    "SystemButtonFace", and Pillow cannot parse that: it raises ValueError unknown
+    color specifier. Asking Tk for the numbers turns every name it understands into
+    something Pillow does understand, on every platform.
+    """
+    if not color or color.startswith("#"):
+        return color
+    try:
+        red, green, blue = widget.winfo_rgb(color)
+    except (tk.TclError, ValueError):
+        return color
+    return "#%02x%02x%02x" % (red >> 8, green >> 8, blue >> 8)
+
+
 # Colour names: "white", "black", "blue-600", "slate-100"
 def _color(name):
     if not name:
@@ -563,14 +694,14 @@ def _start_wrap(container, config):
     config["spacers"] = []
     config["tail"] = None
     for child in container.winfo_children():
-        if not getattr(child, "_uc_spacer", False):
+        if not getattr(child, "_uc_spacer", False) and not _is_overlay(child):
             child._uc_flex_packed = True
     _wrap_layout(container, config)
 
 
 def _stop_wrap(container, config):
     for child in container.winfo_children():
-        if child.winfo_manager() == "place":
+        if child.winfo_manager() == "place" and not _is_overlay(child):
             child.place_forget()
     if config.get("height_before") is not None and "height" in container.keys():
         try:
@@ -610,7 +741,8 @@ def _wrap_layout(container, config, width=None):
     if not _wrapping(config):
         return
     children = sorted((c for c in container.winfo_children()
-                       if not getattr(c, "_uc_spacer", False)),
+                       if not getattr(c, "_uc_spacer", False)
+                       and not _is_overlay(c)),
                       key=lambda c: getattr(c, "_uc_order", None) or 0)
     if not children:
         return
@@ -824,6 +956,20 @@ def _bind_resize(widget):
         return
     root._uc_resize_bound = True
     root.bind("<Configure>", lambda event: _on_configure(root, event), add="+")
+    root.bind("<Destroy>", lambda event: _on_destroy_root(root, event), add="+")
+
+
+# A window going away must not leave a refresh queued against it
+def _on_destroy_root(root, event):
+    if event.widget is not root:
+        return
+    pending = getattr(root, "_uc_resize_after", None)
+    if pending:
+        try:
+            root.after_cancel(pending)
+        except tk.TclError:
+            pass
+        root._uc_resize_after = None
 
 
 # Configure fires for every child too, so filter to the window and debounce
@@ -854,6 +1000,16 @@ def _refresh(root):
             _apply_style(widget, resolved, reset=True)
         except tk.TclError:
             _STYLED.pop(widget, None)
+    # A breakpoint can change the colour behind a widget as well as the widget
+    # itself, so the corner masks are repainted once every background has settled.
+    for widget in list(_STYLED):
+        if not getattr(widget, "_uc_round", None):
+            continue
+        try:
+            if widget.winfo_toplevel() is root:
+                _apply_round(widget, widget._uc_resolved)
+        except tk.TclError:
+            pass
 
 
 # Truncate: shorten the text until it fits the width the widget was given
@@ -899,7 +1055,494 @@ def _apply_truncate(widget):
         widget.configure(text=shortened)
 
 
+# Rounded corners: four masks, one per corner ---------------------------------
+
+def _is_overlay(widget):
+    """True for the corner masks tkwind adds, so layout code can skip them."""
+    return bool(getattr(widget, "_uc_round_overlay", False))
+
+
+def _cget_bg(widget):
+    try:
+        return widget.cget("bg")
+    except tk.TclError:
+        return None
+
+
+def _widget_fill(widget, style):
+    """The colour the widget paints its own background with, as #rrggbb."""
+    for color in (style.get("bg"), _cget_bg(widget)):
+        if _paintable(color):
+            return _rgb(widget, color)
+    return None
+
+
+def _behind(widget):
+    """The colour visible where the widget's corners are cut away, as #rrggbb."""
+    parent = widget.master
+    if parent is None:
+        return None
+    record = getattr(parent, "_uc_resolved", None)
+    if record and _paintable(record.get("bg")):
+        return _rgb(widget, record["bg"])
+    color = _cget_bg(parent)
+    if _paintable(color):
+        return _rgb(widget, color)
+    try:
+        color = ttk.Style(widget).lookup(parent.winfo_class(), "background")
+    except tk.TclError:
+        return None
+    return _rgb(widget, color) if _paintable(color) else None
+
+
+def _round_supported(widget):
+    """A window has nothing behind it to paint with, so it is not rounded."""
+    try:
+        return widget is not widget.winfo_toplevel() and widget.master is not None
+    except tk.TclError:
+        return False
+
+
+def _round_inside(widget):
+    """A container takes the masks inside, under its children, so nothing is covered.
+
+    A Label or a Button has no children to sit under, so its masks go on top and
+    cover an r by r square at each corner. Keep the padding at least as large as
+    the radius on those and the content never reaches a mask.
+    """
+    return isinstance(widget, (tk.Frame, tk.LabelFrame, ttk.Frame))
+
+
+def _radius_for(widget, radius):
+    """The radius actually drawn: rounded-full and small widgets are clamped."""
+    width = widget.winfo_width()
+    height = widget.winfo_height()
+    if width <= 1:
+        width = widget.winfo_reqwidth()
+    if height <= 1:
+        height = widget.winfo_reqheight()
+    limit = max(min(width, height) // 2, 1)
+    if radius >= _FULL_RADIUS:
+        return limit
+    return max(1, min(radius, limit))
+
+
+# Widgets that paint text of their own; a container's text is in its children
+_TEXT_CLASSES = {"Label", "Button", "Checkbutton", "Radiobutton", "Menubutton"}
+
+
+def _has_text(widget):
+    """True for a leaf widget that paints its own text, tk or ttk."""
+    name = widget.winfo_class()
+    return name in _TEXT_CLASSES or (name[:1] == "T" and name[1:] in _TEXT_CLASSES)
+
+
+def _content_size(widget):
+    """The widget's own request with the padding this rule added taken back out.
+
+    The request, not the placed size: a wrap container places a child at the size
+    it measured, so the size it was given can lag the request by a frame, and the
+    padding is ours anyway, so it must not feed back into the decision that set it.
+    """
+    width, height = widget.winfo_reqwidth(), widget.winfo_reqheight()
+    added = getattr(widget, "_uc_round_add", (0, 0))
+    return max(width - 2 * added[0], 1), max(height - 2 * added[1], 1)
+
+
+def _round_pad_floor(widget, style):
+    """The minimum padding a rounded text widget needs, as (x, y) pixels.
+
+    A mask is an opaque square of side r sitting on each corner, so text has to
+    stay out of those squares: padding of r on either axis clears the corner, and
+    padding of r on both clears all four. That is the whole rule, minimum padding
+    = the radius.
+
+    rounded-full is the exception, because its radius is half the widget's own
+    height and raising the vertical padding would raise the radius with it. So it
+    keeps the vertical padding you set and widens the horizontal one to the
+    radius instead, which clears the two ends of the pill and leaves the pill the
+    shape you asked for.
+    """
+    if not ROUND_PADDING or not style.get("rounded"):
+        return 0, 0
+    if _round_inside(widget) or not _has_text(widget):
+        return 0, 0
+    radius = style["rounded"]
+    if radius < _FULL_RADIUS:
+        return int(radius), int(radius)
+    padx, pady = _pad_of(widget, style, "x"), _pad_of(widget, style, "y")
+    _, content = _content_size(widget)
+    # The ends are half the height, and a stretched widget is taller than its
+    # request, so take whichever height is larger. Padding never changes it.
+    height = max(widget.winfo_height(), content + 2 * pady)
+    pill = height // 2
+    return max(pill, padx), pady
+
+
+def _pad_of(widget, style, axis):
+    """The padding on one axis that the caller asked for, not what we added."""
+    key = "pad" + axis
+    if key in style:
+        return int(style[key])
+    added = getattr(widget, "_uc_round_add", (0, 0))[0 if axis == "x" else 1]
+    return max(_pixels(widget, key) - added, 0)
+
+
+def _pad_for_round(widget, style):
+    """Copy of style with padding raised to the corner radius, never lowered."""
+    floor_x, floor_y = _round_pad_floor(widget, style)
+    added = getattr(widget, "_uc_round_add", (0, 0))
+    if not floor_x and not floor_y:
+        widget._uc_round_pad = (0, 0)
+        if not any(added):
+            return style
+        # rounded-* has gone: put back the padding the caller asked for
+        style = dict(style)
+        base = (_pad_of(widget, style, "x"), _pad_of(widget, style, "y"))
+        widget._uc_round_add = (0, 0)
+        style.setdefault("padx", base[0])
+        style.setdefault("pady", base[1])
+        return style
+    base = (_pad_of(widget, style, "x"), _pad_of(widget, style, "y"))
+    target = (max(base[0], floor_x), max(base[1], floor_y))
+    widget._uc_round_pad = (floor_x, floor_y)
+    widget._uc_round_add = (target[0] - base[0], target[1] - base[1])
+    if target == base:
+        return style
+    style = dict(style)
+    style["padx"], style["pady"] = target
+    return style
+
+
+def _corner_image(radius, thickness, fill, under, border, corner):
+    """One corner mask as an image, drawn four times larger and scaled down."""
+    scale = 4
+    size = radius * scale
+    image = _Image.new("RGB", (size, size), under)
+    draw = _ImageDraw.Draw(image)
+    # The widget's corner sits at the far corner of this square, so the arc is a
+    # quarter of a circle centred there: border ring first, then the fill inside it.
+    draw.ellipse([0, 0, 2 * size, 2 * size], fill=border if thickness else fill)
+    inner = (radius - thickness) * scale
+    if inner > 0:
+        draw.ellipse([size - inner, size - inner, size + inner, size + inner], fill=fill)
+    image = image.resize((radius, radius), _DOWNSCALE)
+    if corner == "ne":
+        image = image.transpose(_Image.FLIP_LEFT_RIGHT)
+    elif corner == "sw":
+        image = image.transpose(_Image.FLIP_TOP_BOTTOM)
+    elif corner == "se":
+        image = image.transpose(_Image.ROTATE_180)
+    return image
+
+
+def _corner_photo(widget, radius, thickness, fill, under, border, corner):
+    """The Tk image for one corner mask, cached by everything it depends on."""
+    # A Tk image belongs to one interpreter, so that is part of the key too
+    key = (id(widget.tk), radius, thickness, fill, under, border, corner)
+    photo = _ROUND_CACHE.get(key)
+    if photo is not None:
+        return photo
+    photo = _ImageTk.PhotoImage(
+        _corner_image(radius, thickness, fill, under, border, corner), master=widget)
+    if len(_ROUND_CACHE) >= _ROUND_CACHE_LIMIT:
+        _ROUND_CACHE.clear()
+    _ROUND_CACHE[key] = photo
+    return photo
+
+
+def _corner_items(canvas, radius, thickness, fill, under, border, corner):
+    """The same mask without Pillow: two filled polygons, hard edges."""
+    canvas.delete("uc_round")
+    flip_x = corner in ("ne", "se")
+    flip_y = corner in ("sw", "se")
+
+    def point(x, y):
+        return (radius - x if flip_x else x, radius - y if flip_y else y)
+
+    # The area outside the arc: from the widget corner, along the top edge to the
+    # arc, around the arc, and back along the side edge.
+    steps = max(8, radius // 2)
+    outside = [point(0, 0), point(radius, 0)]
+    for step in range(steps + 1):
+        angle = (math.pi / 2) * step / steps
+        outside.append(point(radius - radius * math.sin(angle),
+                             radius - radius * math.cos(angle)))
+    outside.append(point(0, radius))
+    canvas.create_polygon(outside, fill=under, outline=under, tags="uc_round")
+    if thickness:
+        # The border ring as a filled band from radius r down to r-thickness, not a
+        # stroked line: a 1px stroke has to pick a pixel row, which leaves a step
+        # where the arc meets the straight run, and a Canvas arc item leaves gaps
+        # where it runs nearly flat. Filling the band puts the outer edge exactly on
+        # the widget edge, the same place the image path puts it.
+        steps = max(16, radius * 3)
+        inset = max(radius - thickness, 0)
+        outer, inner = [], []
+        for step in range(steps + 1):
+            angle = (math.pi / 2) * step / steps
+            outer.append(point(radius - radius * math.sin(angle),
+                               radius - radius * math.cos(angle)))
+            inner.append(point(radius - inset * math.sin(angle),
+                               radius - inset * math.cos(angle)))
+        # No outline: Tk would draw one pixel outside the band as well as inside,
+        # which comes out three times the weight of the straight run.
+        canvas.create_polygon(outer + inner[::-1], fill=border, outline="",
+                              tags="uc_round")
+
+
+def _hover_enter(widget):
+    actions = getattr(widget, "_uc_hover", None)
+    if actions:
+        actions[0]()
+
+
+def _hover_leave(widget):
+    actions = getattr(widget, "_uc_hover", None)
+    if not actions:
+        return
+    # A corner mask sits on top of the widget, so stepping onto one sends the
+    # widget a Leave while the pointer is still inside it. Only a real exit counts.
+    if getattr(widget, "_uc_round", None) and _pointer_inside(widget):
+        return
+    actions[1]()
+
+
+def _pointer_inside(widget):
+    try:
+        x, y = widget.winfo_pointerxy()
+        left, top = widget.winfo_rootx(), widget.winfo_rooty()
+        return (left <= x < left + widget.winfo_width()
+                and top <= y < top + widget.winfo_height())
+    except tk.TclError:
+        return False
+
+
+def _forward_click(widget, event, sequence):
+    """A click on a corner belongs to the widget underneath it."""
+    if event is None:
+        return
+    try:
+        widget.event_generate(sequence,
+                              x=event.x_root - widget.winfo_rootx(),
+                              y=event.y_root - widget.winfo_rooty())
+    except tk.TclError:
+        pass
+
+
+def _bind_overlay(widget, canvas):
+    # A destroyed mask can be handed an event-less callback, so every handler
+    # takes the event as optional rather than raising inside Tk's callback.
+    canvas.bind("<Enter>", lambda _event=None: _hover_enter(widget), add="+")
+    canvas.bind("<Leave>", lambda _event=None: _hover_leave(widget), add="+")
+    for sequence in ("<Button-1>", "<ButtonRelease-1>"):
+        canvas.bind(sequence,
+                    lambda event=None, seq=sequence: _forward_click(widget, event, seq),
+                    add="+")
+
+
+def _raise_overlay(canvas):
+    """Canvas.lift raises a tag, not the window, so ask Tk directly."""
+    try:
+        tk.Misc.tkraise(canvas)
+    except tk.TclError:
+        pass
+
+
+def _make_overlays(widget, fill):
+    inside = _round_inside(widget)
+    master = widget if inside else widget.master
+    corners = {}
+    for corner, (anchor, relx, rely) in _CORNERS.items():
+        canvas = tk.Canvas(master, width=1, height=1, bd=0, bg=fill,
+                           highlightthickness=0, takefocus=0)
+        canvas._uc_round_overlay = True
+        if inside:
+            canvas.place(relx=relx, rely=rely, anchor=anchor, width=1, height=1,
+                         bordermode="outside")
+            tk.Misc.lower(canvas)
+        else:
+            canvas.place(in_=widget, relx=relx, rely=rely, anchor=anchor,
+                         width=1, height=1, bordermode="outside")
+        _bind_overlay(widget, canvas)
+        corners[corner] = canvas
+    # A border's straight runs sit between the arcs, which only cover r of each side
+    edges = {}
+    for edge in _EDGES:
+        canvas = tk.Canvas(master, width=1, height=1, bd=0, bg=fill,
+                           highlightthickness=0, takefocus=0)
+        canvas._uc_round_overlay = True
+        _bind_overlay(widget, canvas)
+        edges[edge] = canvas
+    return {"corners": corners, "edges": edges, "radius": None, "inside": inside}
+
+
+def _place_edges(widget, state, size, thickness, border):
+    """The straight runs of the border, from one corner arc to the next.
+
+    Placed with relative width and a negative offset rather than a measured size, so
+    a run follows the widget through a resize without being re-measured.
+    """
+    edges = state.get("edges") or {}
+    inside = state.get("inside")
+    if thickness <= 0:
+        for canvas in edges.values():
+            try:
+                canvas.place_forget()
+            except tk.TclError:
+                pass
+        return
+    places = {
+        "top": {"relx": 0.0, "rely": 0.0, "anchor": "nw", "x": size, "y": 0,
+                "relwidth": 1.0, "width": -2 * size, "height": thickness},
+        "bottom": {"relx": 0.0, "rely": 1.0, "anchor": "sw", "x": size, "y": 0,
+                   "relwidth": 1.0, "width": -2 * size, "height": thickness},
+        "left": {"relx": 0.0, "rely": 0.0, "anchor": "nw", "x": 0, "y": size,
+                 "width": thickness, "relheight": 1.0, "height": -2 * size},
+        "right": {"relx": 1.0, "rely": 0.0, "anchor": "ne", "x": 0, "y": size,
+                  "width": thickness, "relheight": 1.0, "height": -2 * size},
+    }
+    for edge, canvas in edges.items():
+        canvas.configure(bg=border)
+        options = dict(places[edge], bordermode="outside")
+        try:
+            if inside:
+                canvas.place(**options)
+                tk.Misc.lower(canvas)
+            else:
+                canvas.place(in_=widget, **options)
+                _raise_overlay(canvas)
+        except tk.TclError:
+            pass
+
+
+def _bind_round(widget):
+    if getattr(widget, "_uc_round_bound", False):
+        return
+    widget._uc_round_bound = True
+    widget.bind("<Configure>", lambda event: _on_round_configure(widget, event), add="+")
+    widget.bind("<Destroy>", lambda event: _on_round_destroy(widget, event), add="+")
+
+
+def _on_round_configure(widget, event):
+    if event.widget is not widget or not getattr(widget, "_uc_round", None):
+        return
+    pending = getattr(widget, "_uc_round_after", None)
+    if pending:
+        try:
+            widget.after_cancel(pending)
+        except tk.TclError:
+            pass
+    widget._uc_round_after = widget.after(RESIZE_DEBOUNCE_MS,
+                                          lambda: _refresh_round(widget))
+
+
+def _refresh_round(widget):
+    """Settle the masks once the widget has a real size.
+
+    Called from the debounced <Configure> on the widget. It re-places them every time
+    rather than only when the radius changed: a widget styled before it was laid out
+    gets its size here, and its masks were placed against a one-pixel box until now.
+    """
+    widget._uc_round_after = None
+    style = getattr(widget, "_uc_resolved", None)
+    if style is None:
+        return
+    try:
+        base = getattr(widget, "_uc_pad_base", None)
+        if base is not None:
+            # The padding floor moves with the widget, so a resize can need more
+            floor = _round_pad_floor(widget, base)
+            if floor != getattr(widget, "_uc_round_pad", (0, 0)):
+                _apply_style(widget, base)
+                return
+        _apply_round(widget, style)
+    except tk.TclError:
+        pass
+
+
+def _on_round_destroy(widget, event):
+    if event.widget is not widget:
+        return
+    pending = getattr(widget, "_uc_round_after", None)
+    if pending:
+        try:
+            widget.after_cancel(pending)
+        except tk.TclError:
+            pass
+        widget._uc_round_after = None
+    _clear_round(widget)
+
+
+def _clear_round(widget):
+    state = getattr(widget, "_uc_round", None)
+    if not state:
+        return
+    widget._uc_round = None
+    for canvas in list(state["corners"].values()) + list(state.get("edges", {}).values()):
+        try:
+            canvas.destroy()
+        except tk.TclError:
+            pass
+    state["corners"] = {}
+    state["edges"] = {}
+
+
+def _apply_round(widget, style):
+    radius = style.get("rounded") or 0
+    fill = _widget_fill(widget, style)
+    if not radius or not fill or not _round_supported(widget):
+        _clear_round(widget)
+        return
+    if ROUND_BACKEND == "canvas-no-imagetk":
+        _warn_missing_imagetk()
+    under = _behind(widget)
+    if not under:
+        _clear_round(widget)
+        return
+    thickness = style.get("border_width") or 0
+    border = style.get("border_color")
+    if not _paintable(border):
+        thickness, border = 0, fill
+    else:
+        border = _rgb(widget, border)
+    state = getattr(widget, "_uc_round", None)
+    if state is None:
+        state = _make_overlays(widget, fill)
+        widget._uc_round = state
+        _bind_round(widget)
+    size = _radius_for(widget, radius)
+    if size <= 1:
+        return  # nothing to draw until the widget has a size; <Configure> comes
+    thickness = min(thickness, size)
+    for corner, canvas in state["corners"].items():
+        canvas.configure(bg=fill)
+        canvas.place_configure(width=size, height=size)
+        if ROUND_BACKEND == "image":
+            try:
+                photo = _corner_photo(widget, size, thickness, fill, under, border,
+                                      corner)
+                canvas.delete("uc_round")
+                canvas.create_image(0, 0, anchor="nw", image=photo, tags="uc_round")
+                canvas._uc_photo = photo
+            except (tk.TclError, RuntimeError, ValueError):
+                # An image Tk or Pillow will not take is not a reason to break the
+                # app: draw the corner with Canvas items instead
+                _corner_items(canvas, size, thickness, fill, under, border, corner)
+        else:
+            _corner_items(canvas, size, thickness, fill, under, border, corner)
+        if state.get("inside"):
+            tk.Misc.lower(canvas)
+        else:
+            _raise_overlay(canvas)
+    _place_edges(widget, state, size, thickness, border)
+    state.update({"radius": size, "fill": fill, "under": under,
+                  "thickness": thickness, "border": border})
+
+
 def _apply_style(widget, style, reset=False):
+    widget._uc_pad_base = style
+    style = _pad_for_round(widget, style)
     if isinstance(widget, ttk.Widget):
         _apply_ttk(widget, style, reset)
     else:
@@ -908,6 +1551,7 @@ def _apply_style(widget, style, reset=False):
     if style.get("truncate"):
         _bind_truncate(widget)
     _apply_flex(widget, style)
+    _apply_round(widget, style)
 
 
 def apply(widget, classes="", **overrides):
@@ -959,7 +1603,12 @@ def _tk_options(widget, style):
         for key in ("width", "height"):
             if key in style:
                 opts[key] = style[key]
-    if style.get("relief") and style.get("border_width"):
+    if style.get("rounded"):
+        # A rounded widget draws its own edge, arcs and straight runs alike, so
+        # Tk's square frame has to be off or it shows underneath the arcs.
+        opts["bd"] = 0
+        opts["relief"] = "flat"
+    elif style.get("relief") and style.get("border_width"):
         opts["bd"] = style["border_width"]
         opts["relief"] = style["relief"]
     elif style.get("border_width") and _paintable(style.get("border_color")):
@@ -982,6 +1631,10 @@ def _tk_options(widget, style):
         opts["cursor"] = style["cursor"]
     if "leading" in style:
         opts["spacing2"] = style["leading"]
+    if style.get("rounded") and "highlightthickness" not in opts:
+        # A rounded widget draws its own edge. Tk's default highlight ring is a
+        # square outline a pixel outside it, so it has to go.
+        opts["highlightthickness"] = 0
     if widget.winfo_class() in ("Button", "Checkbutton", "Radiobutton"):
         # Classic buttons switch to activebackground while the pointer is over them,
         # which would hide any hover-* colour, so keep the two in step.
@@ -1021,9 +1674,17 @@ def _apply_tk(widget, style, reset=False):
     _tk_configure(widget, style, reset)
     hover = style.get("states", {}).get("hover")
     if hover:
-        _bind_hover(widget,
-                    lambda: _tk_configure(widget, _merge(style, hover)),
-                    lambda: _tk_configure(widget, style))
+        hover_style = _merge(style, hover)
+
+        def enter():
+            _tk_configure(widget, hover_style)
+            _apply_round(widget, hover_style)
+
+        def leave():
+            _tk_configure(widget, style)
+            _apply_round(widget, style)
+
+        _bind_hover(widget, enter, leave)
     else:
         _clear_hover(widget)
 
@@ -1055,26 +1716,36 @@ def _apply_ttk(widget, style, reset=False):
 
     hover = style.get("states", {}).get("hover")
     if hover:
-        hover_name = _ttk_style(widget, _merge(style, hover), variant="h")
-        _bind_hover(widget,
-                    lambda: widget.configure(style=hover_name),
-                    lambda: widget.configure(style=base_name))
+        hover_style = _merge(style, hover)
+        hover_name = _ttk_style(widget, hover_style, variant="h")
+
+        def enter():
+            widget.configure(style=hover_name)
+            _apply_round(widget, hover_style)
+
+        def leave():
+            widget.configure(style=base_name)
+            _apply_round(widget, style)
+
+        _bind_hover(widget, enter, leave)
     else:
         _clear_hover(widget)
 
 
 # Hover bindings, added without dropping the caller's own ones
 def _bind_hover(widget, on_enter, on_leave):
+    widget._uc_hover = (on_enter, on_leave)
     old = getattr(widget, "_uc_hover_ids", ())
     if old:
         widget.unbind("<Enter>", old[0])
         widget.unbind("<Leave>", old[1])
-    enter_id = widget.bind("<Enter>", lambda _e: on_enter(), add="+")
-    leave_id = widget.bind("<Leave>", lambda _e: on_leave(), add="+")
+    enter_id = widget.bind("<Enter>", lambda _e: _hover_enter(widget), add="+")
+    leave_id = widget.bind("<Leave>", lambda _e: _hover_leave(widget), add="+")
     widget._uc_hover_ids = (enter_id, leave_id)
 
 
 def _clear_hover(widget):
+    widget._uc_hover = None
     old = getattr(widget, "_uc_hover_ids", ())
     if old:
         widget.unbind("<Enter>", old[0])
@@ -1124,12 +1795,14 @@ def _ttk_style(widget, style, variant=""):
         opts["justify"] = {"w": "left", "center": "center", "e": "right"}[style["align_x"]]
     if "padx" in style or "pady" in style:
         opts["padding"] = (style.get("padx", 0), style.get("pady", 0))
-    if "border_width" in style:
+    if "border_width" in style and not style.get("rounded"):
         opts["borderwidth"] = style["border_width"]
         opts["relief"] = "solid" if style["border_width"] else "flat"
         edge = style.get("border_color", bg)
         edge = edge if _paintable(edge) else bg
     else:
+        # Rounded draws its own edge, so the ttk border element stays flat: two
+        # frames would show as a doubled line where the arc leaves the straight run.
         opts["borderwidth"] = 0
         opts["relief"] = "flat"
         edge = bg

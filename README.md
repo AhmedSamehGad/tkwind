@@ -8,8 +8,9 @@ You write `bg-slate-900 p-4 text-sm font-bold`, tkwind turns it into `bg`, `fg`,
 and padding options on the widget, and when the window is resized it re-applies whichever
 `md:` / `lg:` / `xl:` / `2xl:` classes now fit.
 
-It is one module, it has no dependencies, and it styles both classic `tk` widgets and
-`ttk` widgets from the same class string.
+It is one module, and it styles both classic `tk` widgets and `ttk` widgets from the same
+class string. It depends on Pillow, which is what draws the rounded corners: Tk itself
+cannot antialias a Canvas polygon, so the corners would be jagged without it.
 
 ## Links
 
@@ -23,7 +24,13 @@ pip install tkwind
 ```
 
 Python 3.9 or newer. Tkinter ships with Python; on some Linux distributions you also need
-the system package (`sudo apt install python3-tk`).
+the system package (`sudo apt install python3-tk`). Pillow comes with tkwind, because the
+rounded corners are drawn as images.
+
+Install Pillow with pip, not from a distribution package that splits it up. tkwind needs
+`PIL.ImageTk` to draw smooth corners, and some distros ship it separately (on Ubuntu,
+`python3-pil` has no ImageTk and `python3-pil.imagetk` does). Without it tkwind still works,
+but the corners come out hard-edged and it warns you once to say why.
 
 ## Quick start
 
@@ -98,9 +105,9 @@ up renders bold. `font-italic` and `font-not-italic` set the slant.
 width, and `border-{colour}` sets the colour. With no colour given a border uses `gray-200`,
 which is Tailwind's default border colour.
 
-**Corners** - `rounded`, `rounded-sm` through `rounded-3xl` and `rounded-full` are parsed and
-kept on the style dict, but Tk widgets are square, so they paint nothing. See the limits
-below.
+**Corners** - `rounded`, `rounded-sm` through `rounded-3xl` and `rounded-full` round the
+widget's actual corners, on the same scale as the spacing utilities, and a text widget's
+padding is raised to match. See [Rounded corners](#rounded-corners) for how.
 
 **States** - prefix any utility with `hover-` or `disabled-`, written either `hover-bg-blue-700`
 or `hover:bg-blue-700`. Hover works on `tk` and `ttk` widgets. `disabled-*` goes through the
@@ -109,6 +116,77 @@ ttk style's own state map, so it applies to `ttk` widgets and not to classic `tk
 **Other** - `underline`, `line-through`, `truncate`, `leading-*` (a `tk.Text` only),
 `cursor-*`, `ring-*` (Tk's highlight ring), `shadow-*` (a bevel, not a real shadow) and
 `order-*` inside a flex container.
+
+## Rounded corners
+
+`rounded-*` rounds the widget itself, not a picture of it:
+
+```python
+card = tk.Frame(root)
+uc.apply(card, "bg-white p-6 rounded-xl border border-slate-200")
+
+pill = tk.Label(row, text="Confirmed")
+uc.apply(pill, "bg-emerald-100 fg-emerald-700 text-xs px-3 py-1 rounded-full")
+```
+
+The scale is Tailwind's: `rounded-none` 0, `rounded-sm` 2px, `rounded` 4px, `rounded-md` 6px,
+`rounded-lg` 8px, `rounded-xl` 12px, `rounded-2xl` 16px, `rounded-3xl` 24px, and
+`rounded-full` for a pill. `rounded-[10]` works too. It combines with the rest of the class
+string, so `bg-*`, `border-*`, a border width and `hover-bg-*` all shape the same corners,
+and a rounded bordered card is one class string.
+
+**How it works.** Tk cannot round a widget's own rectangle, so tkwind paints four corner
+masks over it: small Canvases that put the colour behind the widget back into the corners
+the shape cuts away, and draw the border along the arc. The widget keeps its background,
+its text, its children, its class and its bindings; only the four corners are repainted.
+The masks follow the widget when the window is resized, and `rounded-full` re-measures the
+widget so a pill stays a pill.
+
+**One border.** With `border-*` the widget's own frame is turned off, on `tk` widgets and on
+the ttk style alike, and tkwind draws the whole edge itself: the arc at each corner and the
+straight run between two arcs. Leaving the native frame on would put a square border under a
+rounded one, and at the corners the two would show as a doubled line with a step where the
+arc leaves the run.
+
+Pillow renders each mask as an image, supersampled and scaled down, which is where the
+smooth edge comes from, and Pillow is installed with tkwind, so that is the path you get.
+
+If Pillow is missing, or is there without `PIL.ImageTk`, the library still works: the same
+shape is drawn with Canvas items, which is the right geometry with hard pixel edges. The two
+are not the same situation, so `uc.rounded_backend()` tells them apart:
+
+| value | meaning |
+| --- | --- |
+| `"image"` | Pillow drew the corners, antialiased. What `pip install tkwind` gets. |
+| `"canvas"` | Pillow is not installed, or `TKWIND_ROUND_BACKEND=canvas` forced it. |
+| `"canvas-no-imagetk"` | Pillow is installed but `PIL.ImageTk` is not. tkwind warns once, when it first draws a rounded corner, saying so. |
+
+Nothing else about your code changes either way. The same kind of switch covers the padding
+rule below: `TKWIND_ROUND_PADDING=0` turns it off.
+
+**Padding follows the radius.** A mask is a square at each corner, so text that starts
+closer to an edge than the radius can land inside the cut. You do not have to size padding to
+match the corner: on a widget that draws its own text, tkwind raises the padding to the
+radius, on `padx` and `pady` for `tk` widgets and on the ttk style's own padding for `ttk`
+ones. The rule is one line, minimum padding = the radius, so `rounded-3xl` on its own is
+readable.
+
+- A larger padding you set is kept, and the padding is only ever raised, never lowered:
+  `rounded-lg px-6 py-6` keeps its 24px.
+- Only text widgets are touched. A Frame's masks sit under its children, so a card can be
+  `rounded-3xl p-2` and its contents stay where they are.
+- `rounded-full` is the exception: its radius is half the widget's height, so raising the
+  vertical padding would raise the radius with it and the widget would grow every time it
+  was measured. It keeps your vertical padding and widens the horizontal one to the radius
+  instead, which clears the two ends of the pill and leaves a pill a pill. A Frame has no
+  text to protect, so a `rounded-full` Frame that is nearly square still masks its middle:
+  use it on pills, on wide bars, or on a Frame with no text in it.
+- To keep your own padding exactly as written, set `TKWIND_ROUND_PADDING=0` (or `off`). The
+  padding is then yours alone, and a corner bigger than it reaches the text.
+
+The masks are extra children of the widget they belong to (or of its parent, for a Label or
+a Button). They are marked with `_uc_round_overlay`, and tkwind's own flex and wrap layout
+skip them, so code that walks `winfo_children()` should skip them the same way.
 
 ## Breakpoints
 
@@ -207,8 +285,6 @@ Tk has no way to express them:
 Some classes are accepted but draw nothing, because there is nothing in Tk to draw them
 with:
 
-- `rounded-*` is parsed and kept on the style dict, but Tk widgets are square. Real rounded
-  corners need a Canvas-drawn widget with its own layout and hit testing.
 - `bg-transparent` parses, and then paints nothing: a Tk widget always paints its own
   background, so a label still needs a `bg-*` matching its parent.
 - `gap-*` outside a flex container, and `items-*` / `justify-*` on a widget that is not a
