@@ -1,6 +1,6 @@
 # tkwind
 
-![tkwind logo](https://raw.githubusercontent.com/AhmedSamehGad/tkwind/main/assets/logo/tkwind-A1-navy-tile/tkwind-A1-navy-tile-512.png)
+![tkwind logo](https://raw.githubusercontent.com/AhmedSamehGad/tkwind/da9b8e47ab8acabb684d08750dfe50315ff16c93/assets/logo/tkwind-logo-512.png)
 
 Tailwind-style class strings for Tkinter widgets.
 
