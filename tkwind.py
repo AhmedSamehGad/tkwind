@@ -1,0 +1,1212 @@
+"""
+Tailwind-style utility classes for Tkinter.
+
+    import tkwind as uc
+    uc.apply(button, "bg-blue-600 fg-white px-4 py-2 text-sm font-bold hover-bg-blue-700")
+
+Tk cannot round corners or draw shadows, so rounded-* is parsed but paints nothing.
+See README.md for the full explanation.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import weakref
+import tkinter as tk
+from tkinter import ttk
+from tkinter import font as tkfont
+
+# Keep in step with pyproject.toml when the version changes
+__version__ = "0.1.0"
+
+# Theme: Tailwind v3.4 defaults, all values in pixels (1rem = 16px)
+THEME = {
+    "font_family": "DejaVu Sans",
+    "colors": {
+        "slate": {
+            50: "#f8fafc", 100: "#f1f5f9", 200: "#e2e8f0", 300: "#cbd5e1",
+            400: "#94a3b8", 500: "#64748b", 600: "#475569", 700: "#334155",
+            800: "#1e293b", 900: "#0f172a", 950: "#020617",
+        },
+        "gray": {
+            50: "#f9fafb", 100: "#f3f4f6", 200: "#e5e7eb", 300: "#d1d5db",
+            400: "#9ca3af", 500: "#6b7280", 600: "#4b5563", 700: "#374151",
+            800: "#1f2937", 900: "#111827", 950: "#030712",
+        },
+        "zinc": {
+            50: "#fafafa", 100: "#f4f4f5", 200: "#e4e4e7", 300: "#d4d4d8",
+            400: "#a1a1aa", 500: "#71717a", 600: "#52525b", 700: "#3f3f46",
+            800: "#27272a", 900: "#18181b", 950: "#09090b",
+        },
+        "neutral": {
+            50: "#fafafa", 100: "#f5f5f5", 200: "#e5e5e5", 300: "#d4d4d4",
+            400: "#a3a3a3", 500: "#737373", 600: "#525252", 700: "#404040",
+            800: "#262626", 900: "#171717", 950: "#0a0a0a",
+        },
+        "stone": {
+            50: "#fafaf9", 100: "#f5f5f4", 200: "#e7e5e4", 300: "#d6d3d1",
+            400: "#a8a29e", 500: "#78716c", 600: "#57534e", 700: "#44403c",
+            800: "#292524", 900: "#1c1917", 950: "#0c0a09",
+        },
+        "red": {
+            50: "#fef2f2", 100: "#fee2e2", 200: "#fecaca", 300: "#fca5a5",
+            400: "#f87171", 500: "#ef4444", 600: "#dc2626", 700: "#b91c1c",
+            800: "#991b1b", 900: "#7f1d1d", 950: "#450a0a",
+        },
+        "orange": {
+            50: "#fff7ed", 100: "#ffedd5", 200: "#fed7aa", 300: "#fdba74",
+            400: "#fb923c", 500: "#f97316", 600: "#ea580c", 700: "#c2410c",
+            800: "#9a3412", 900: "#7c2d12", 950: "#431407",
+        },
+        "amber": {
+            50: "#fffbeb", 100: "#fef3c7", 200: "#fde68a", 300: "#fcd34d",
+            400: "#fbbf24", 500: "#f59e0b", 600: "#d97706", 700: "#b45309",
+            800: "#92400e", 900: "#78350f", 950: "#451a03",
+        },
+        "yellow": {
+            50: "#fefce8", 100: "#fef9c3", 200: "#fef08a", 300: "#fde047",
+            400: "#facc15", 500: "#eab308", 600: "#ca8a04", 700: "#a16207",
+            800: "#854d0e", 900: "#713f12", 950: "#422006",
+        },
+        "lime": {
+            50: "#f7fee7", 100: "#ecfccb", 200: "#d9f99d", 300: "#bef264",
+            400: "#a3e635", 500: "#84cc16", 600: "#65a30d", 700: "#4d7c0f",
+            800: "#3f6212", 900: "#365314", 950: "#1a2e05",
+        },
+        "green": {
+            50: "#f0fdf4", 100: "#dcfce7", 200: "#bbf7d0", 300: "#86efac",
+            400: "#4ade80", 500: "#22c55e", 600: "#16a34a", 700: "#15803d",
+            800: "#166534", 900: "#14532d", 950: "#052e16",
+        },
+        "emerald": {
+            50: "#ecfdf5", 100: "#d1fae5", 200: "#a7f3d0", 300: "#6ee7b7",
+            400: "#34d399", 500: "#10b981", 600: "#059669", 700: "#047857",
+            800: "#065f46", 900: "#064e3b", 950: "#022c22",
+        },
+        "teal": {
+            50: "#f0fdfa", 100: "#ccfbf1", 200: "#99f6e4", 300: "#5eead4",
+            400: "#2dd4bf", 500: "#14b8a6", 600: "#0d9488", 700: "#0f766e",
+            800: "#115e59", 900: "#134e4a", 950: "#042f2e",
+        },
+        "cyan": {
+            50: "#ecfeff", 100: "#cffafe", 200: "#a5f3fc", 300: "#67e8f9",
+            400: "#22d3ee", 500: "#06b6d4", 600: "#0891b2", 700: "#0e7490",
+            800: "#155e75", 900: "#164e63", 950: "#083344",
+        },
+        "sky": {
+            50: "#f0f9ff", 100: "#e0f2fe", 200: "#bae6fd", 300: "#7dd3fc",
+            400: "#38bdf8", 500: "#0ea5e9", 600: "#0284c7", 700: "#0369a1",
+            800: "#075985", 900: "#0c4a6e", 950: "#082f49",
+        },
+        "blue": {
+            50: "#eff6ff", 100: "#dbeafe", 200: "#bfdbfe", 300: "#93c5fd",
+            400: "#60a5fa", 500: "#3b82f6", 600: "#2563eb", 700: "#1d4ed8",
+            800: "#1e40af", 900: "#1e3a8a", 950: "#172554",
+        },
+        "indigo": {
+            50: "#eef2ff", 100: "#e0e7ff", 200: "#c7d2fe", 300: "#a5b4fc",
+            400: "#818cf8", 500: "#6366f1", 600: "#4f46e5", 700: "#4338ca",
+            800: "#3730a3", 900: "#312e81", 950: "#1e1b4b",
+        },
+        "violet": {
+            50: "#f5f3ff", 100: "#ede9fe", 200: "#ddd6fe", 300: "#c4b5fd",
+            400: "#a78bfa", 500: "#8b5cf6", 600: "#7c3aed", 700: "#6d28d9",
+            800: "#5b21b6", 900: "#4c1d95", 950: "#2e1065",
+        },
+        "purple": {
+            50: "#faf5ff", 100: "#f3e8ff", 200: "#e9d5ff", 300: "#d8b4fe",
+            400: "#c084fc", 500: "#a855f7", 600: "#9333ea", 700: "#7e22ce",
+            800: "#6b21a8", 900: "#581c87", 950: "#3b0764",
+        },
+        "fuchsia": {
+            50: "#fdf4ff", 100: "#fae8ff", 200: "#f5d0fe", 300: "#f0abfc",
+            400: "#e879f9", 500: "#d946ef", 600: "#c026d3", 700: "#a21caf",
+            800: "#86198f", 900: "#701a75", 950: "#4a044e",
+        },
+        "pink": {
+            50: "#fdf2f8", 100: "#fce7f3", 200: "#fbcfe8", 300: "#f9a8d4",
+            400: "#f472b6", 500: "#ec4899", 600: "#db2777", 700: "#be185d",
+            800: "#9d174d", 900: "#831843", 950: "#500724",
+        },
+        "rose": {
+            50: "#fff1f2", 100: "#ffe4e6", 200: "#fecdd3", 300: "#fda4af",
+            400: "#fb7185", 500: "#f43f5e", 600: "#e11d48", 700: "#be123c",
+            800: "#9f1239", 900: "#881337", 950: "#4c0519",
+        },
+        "white": "#ffffff",
+        "black": "#000000",
+        "transparent": "transparent",
+    },
+    "spacing": {
+        "px": 1, "0": 0, "0.5": 2, "1": 4, "1.5": 6, "2": 8,
+        "2.5": 10, "3": 12, "3.5": 14, "4": 16, "5": 20, "6": 24,
+        "7": 28, "8": 32, "9": 36, "10": 40, "11": 44, "12": 48,
+        "14": 56, "16": 64, "20": 80, "24": 96, "28": 112, "32": 128,
+        "36": 144, "40": 160, "44": 176, "48": 192, "52": 208, "56": 224,
+        "60": 240, "64": 256, "72": 288, "80": 320, "96": 384,
+    },
+    "font_sizes": {
+        "xs": 12, "sm": 14, "base": 16, "lg": 18, "xl": 20, "2xl": 24,
+        "3xl": 30, "4xl": 36, "5xl": 48, "6xl": 60, "7xl": 72, "8xl": 96,
+        "9xl": 128,
+    },
+    "font_weights": {
+        "thin": 100, "extralight": 200, "light": 300, "normal": 400, "medium": 500,
+        "semibold": 600, "bold": 700, "extrabold": 800, "black": 900,
+    },
+    "border_widths": {"0": 0, "": 1, "2": 2, "4": 4, "8": 8},
+    "border_default": "#e5e7eb",
+    "ring_default": "#3b82f6",
+    "radius": {
+        "none": 0, "sm": 2, "": 4, "md": 6, "lg": 8, "xl": 12,
+        "2xl": 16, "3xl": 24, "full": 9999,
+    },
+}
+
+
+# Breakpoints: the only widths the library reacts to. No sm, no xs, no phone.
+BREAKPOINTS = (("md", 768), ("lg", 1024), ("xl", 1280), ("2xl", 1536))
+
+# A resize is re-evaluated once this many milliseconds after the last Configure
+RESIZE_DEBOUNCE_MS = 120
+
+
+class UnknownUtility(ValueError):
+    pass
+
+
+# Parser: class string in, one merged style dict out
+_STATES = ("hover", "disabled")
+
+# Longest prefix first, so px- is not swallowed by p-
+_PADDING = (("px-", "x"), ("py-", "y"), ("pt-", "y"), ("pb-", "y"),
+            ("pl-", "x"), ("pr-", "x"), ("p-", "both"))
+
+_EXACT = {"border": {"border_width": 1}}
+
+# Tailwind cursor names, mapped to Tk cursor names
+_CURSORS = {
+    "pointer": "hand2", "hand": "hand2", "default": "arrow", "arrow": "arrow",
+    "text": "xterm", "wait": "watch", "progress": "watch", "move": "fleur",
+    "crosshair": "crosshair", "help": "question_arrow", "not-allowed": "X_cursor",
+    "none": "none",
+}
+
+# Only these widget classes take width and height in pixels
+_PIXEL_SIZE_CLASSES = {"Frame", "Toplevel", "Canvas"}
+
+
+def parse(classes, strict=True):
+    """Return the merged style dict for a class string. Later classes win."""
+    base, states, responsive, unknown = {}, {}, {}, []
+    for token in (classes or "").split():
+        state, breakpoint, name = None, None, token
+        for bp, _min_width in BREAKPOINTS:
+            if name.startswith(bp + ":"):
+                breakpoint, name = bp, name[len(bp) + 1:]
+                break
+        for prefix in _STATES:
+            for sep in ("-", ":"):
+                if name.startswith(prefix + sep):
+                    state, name = prefix, name[len(prefix) + 1:]
+                    break
+            if state:
+                break
+        rule = _utility(name)
+        if rule is None:
+            unknown.append(token)
+            continue
+        rule = _normalize(dict(rule))
+        if breakpoint:
+            responsive.setdefault(breakpoint, {}).update(rule)
+            continue
+        target = base if state is None else states.setdefault(state, {})
+        target.update(rule)
+
+    if unknown and strict:
+        raise UnknownUtility("unknown utility class(es): " + ", ".join(unknown))
+
+    style = dict(base)
+    if states:
+        style["states"] = states
+    if responsive:
+        style["responsive"] = responsive
+    if unknown:
+        style["unknown"] = unknown
+    return _normalize(style)
+
+
+# One class token to style-dict keys
+def _utility(name):
+    if "[" in name and name.endswith("]"):
+        prefix, _, value = name.partition("[")
+        return _arbitrary(prefix.rstrip("-"), value[:-1].strip())
+
+    if name.startswith("font-"):
+        return _font_rule(name[5:])
+
+    if name in _EXACT:
+        return dict(_EXACT[name])
+
+    for prefix, key in (("bg-", "bg"), ("fg-", "fg")):
+        if name.startswith(prefix):
+            color = _color(name[len(prefix):])
+            return {key: color} if color else None
+
+    if name in ("text-left", "text-center", "text-right"):
+        return {"align_x": {"left": "w", "center": "center", "right": "e"}[name[5:]]}
+
+    if name.startswith("text-"):
+        size = THEME["font_sizes"].get(name[5:])
+        return {"font_size": size} if size else None
+
+    for prefix, axis in _PADDING:
+        if name.startswith(prefix):
+            value = _spacing(name[len(prefix):])
+            if value is None:
+                return None
+            rule = {}
+            if axis in ("both", "x"):
+                rule["padx"] = value
+            if axis in ("both", "y"):
+                rule["pady"] = value
+            return rule
+
+    if name.startswith("border-"):
+        rest = name[7:]
+        if rest in THEME["border_widths"]:
+            return {"border_width": THEME["border_widths"][rest]}
+        color = _color(rest)
+        return {"border_color": color} if color else None
+
+    if name == "rounded" or name.startswith("rounded-"):
+        rest = "" if name == "rounded" else name[8:]
+        if rest in THEME["radius"]:
+            return {"rounded": THEME["radius"][rest]}
+        return None
+
+    if name == "w-full":
+        return {"w_full": True}
+
+    if name == "h-full":
+        return {"h_full": True}
+
+    for prefix, key in (("w-", "width"), ("h-", "height")):
+        if name.startswith(prefix):
+            rest = name[len(prefix):]
+            value = _spacing(rest)
+            return {key: value} if value is not None else None
+
+    if name == "flex":
+        return {"flex": True}
+
+    if name in ("flex-row", "flex-col"):
+        return {"flex": True, "flex_dir": "row" if name == "flex-row" else "col"}
+
+    if name == "flex-wrap":
+        return {"flex": True, "wrap": True}
+
+    if name.startswith("gap-"):
+        value = _spacing(name[4:])
+        return {"gap": value} if value is not None else None
+
+    if name in ("items-start", "items-center", "items-end", "items-stretch"):
+        return {"items": name[6:]}
+
+    if name in ("justify-start", "justify-center", "justify-end", "justify-between"):
+        return {"justify": name[8:]}
+
+    if name == "underline":
+        return {"underline": True}
+
+    if name == "line-through":
+        return {"overstrike": True}
+
+    if name == "shadow" or name.startswith("shadow-"):
+        widths = {"": 2, "sm": 1, "md": 2, "lg": 3, "xl": 4, "2xl": 5}
+        width = widths.get(name[7:] if name != "shadow" else "")
+        return {"relief": "raised", "border_width": width} if width else None
+
+    if name == "ring" or name.startswith("ring-"):
+        rest = "" if name == "ring" else name[5:]
+        widths = {"": 3, "0": 0, "1": 1, "2": 2, "4": 4, "8": 8}
+        if rest in widths:
+            return {"ring_width": widths[rest]}
+        color = _color(rest)
+        return {"ring_color": color} if color else None
+
+    if name.startswith("leading-"):
+        value = _spacing(name[8:])
+        return {"leading": value} if value is not None else None
+
+    if name.startswith("cursor-"):
+        cursor = _CURSORS.get(name[7:])
+        return {"cursor": cursor} if cursor else None
+
+    if name == "truncate":
+        return {"truncate": True}
+
+    if name.startswith("order-"):
+        rest = name[6:]
+        if rest == "first":
+            return {"order": -9999}
+        if rest == "last":
+            return {"order": 9999}
+        if rest == "none":
+            return {"order": 0}
+        return {"order": int(rest)} if rest.isdigit() else None
+
+    return None
+
+
+# Font weights, collapsed onto the two weights Tk can draw
+def _font_rule(rest):
+    if rest == "italic":
+        return {"font_slant": "italic"}
+    if rest == "not-italic":
+        return {"font_slant": "roman"}
+    weight = THEME["font_weights"].get(rest)
+    if weight is None:
+        return None
+    return {"font_weight": "bold" if weight >= 600 else "normal"}
+
+
+# Arbitrary values: bg-[#1da1f2], p-[13], text-[15], w-[200], border-[3]
+def _arbitrary(prefix, value):
+    if prefix in ("bg", "fg"):
+        color = _literal_color(value)
+        return {prefix: color} if color else None
+    if prefix == "border":
+        number = _number(value)
+        if number is not None:
+            return {"border_width": number}
+        color = _literal_color(value)
+        return {"border_color": color} if color else None
+    if prefix in ("text", "rounded"):
+        number = _number(value)
+        if number is None:
+            return None
+        return {"font_size" if prefix == "text" else "rounded": number}
+    if prefix in ("w", "h"):
+        number = _number(value)
+        return {("width" if prefix == "w" else "height"): number} if number is not None else None
+    if prefix == "gap":
+        number = _number(value)
+        return {"gap": number} if number is not None else None
+    for name, axis in _PADDING:
+        if prefix == name.rstrip("-"):
+            number = _number(value)
+            if number is None:
+                return None
+            rule = {}
+            if axis in ("both", "x"):
+                rule["padx"] = number
+            if axis in ("both", "y"):
+                rule["pady"] = number
+            return rule
+    return None
+
+
+# A number from a bracket value: 13, 13px, 1.5rem
+def _number(value):
+    text = value.strip().lower()
+    scale = 16 if text.endswith("rem") else 1
+    text = text.removesuffix("rem").removesuffix("px")
+    try:
+        return int(round(float(text) * scale))
+    except ValueError:
+        return None
+
+
+# A colour written out: #rgb, #rrggbb, or an X11 name Tk knows
+def _literal_color(value):
+    if value.startswith("#"):
+        digits = value[1:]
+        if len(digits) in (3, 6, 9) and all(c in "0123456789abcdefABCDEF" for c in digits):
+            return value
+        return None
+    if value == "transparent":
+        return "transparent"
+    return value if value.replace("-", "").isalpha() else None
+
+
+# Tk paints every background, so transparent is accepted and then never set
+def _paintable(color):
+    return bool(color) and color != "transparent"
+
+
+# Colour names: "white", "black", "blue-600", "slate-100"
+def _color(name):
+    if not name:
+        return None
+    if name in THEME["colors"]:
+        value = THEME["colors"][name]
+        return value if isinstance(value, str) else None
+    family, _, shade = name.rpartition("-")
+    shades = THEME["colors"].get(family)
+    if not isinstance(shades, dict):
+        return None
+    if shade.isdigit() and int(shade) in shades:
+        return shades[int(shade)]
+    return shades.get(shade)
+
+
+def _spacing(name):
+    return THEME["spacing"].get(name)
+
+
+def _normalize(style):
+    if style.get("border_width") and "border_color" not in style:
+        style["border_color"] = THEME["border_default"]
+    return style
+
+
+def _merge(style, extra):
+    merged = {k: v for k, v in style.items() if k != "states"}
+    merged.update(extra)
+    return merged
+
+
+# Applying a style: one entry point for tk and ttk widgets
+STYLE_BUILD_COUNT = 0
+
+
+# Fonts that carry an underline or a strike, cached by their settings
+_FONT_CACHE = {}
+
+
+def _decorated_font(style):
+    family = style.get("font_family", THEME["font_family"])
+    size = style.get("font_size", THEME["font_sizes"]["base"])
+    weight = style.get("font_weight", "normal")
+    slant = style.get("font_slant", "roman")
+    underline = 1 if style.get("underline") else 0
+    overstrike = 1 if style.get("overstrike") else 0
+    key = (family, size, weight, slant, underline, overstrike)
+    cached = _FONT_CACHE.get(key)
+    if cached is None:
+        cached = tkfont.Font(family=family, size=-int(size), weight=weight,
+                             slant=slant, underline=underline, overstrike=overstrike)
+        _FONT_CACHE[key] = cached
+    return cached
+
+
+# Flex containers: the frame remembers direction, gap, alignment and distribution,
+# and its children pack themselves the first time they are styled.
+def _flex_config(style):
+    if not style.get("flex"):
+        return None
+    return {"dir": style.get("flex_dir", "row"),
+            "gap": style.get("gap", 0),
+            "items": style.get("items"),
+            "justify": style.get("justify", "start"),
+            "bg": style.get("bg"),
+            "wrap": bool(style.get("wrap")),
+            "count": 0,
+            "spacers": [],
+            "tail": None,
+            "last_width": None,
+            "last_height": None,
+            "height_before": None}
+
+
+# A spacer is an empty frame that soaks up the free space pack cannot distribute
+def _spacer(master, config, side):
+    frame = tk.Frame(master, bd=0, highlightthickness=0, width=1, height=1)
+    frame._uc_spacer = True
+    if config.get("bg"):
+        frame.configure(bg=config["bg"])
+    if side == "top":
+        frame.pack(side="top", expand=True, fill="y")
+    else:
+        frame.pack(side="left", expand=True, fill="x")
+    config["spacers"].append(frame)
+    return frame
+
+
+# w-full and h-full outside a flex container are a plain pack fill
+def _apply_full(widget, style):
+    if widget.winfo_manager():
+        return
+    if style.get("w_full") and style.get("h_full"):
+        widget.pack(fill="both")
+    elif style.get("w_full"):
+        widget.pack(fill="x")
+    elif style.get("h_full"):
+        widget.pack(fill="y")
+
+
+# Wrapping is row-only: a column would wrap into columns, and the height of the
+# container is computed by the library, so that would chase its own tail.
+def _wrapping(config):
+    return bool(config.get("wrap")) and config.get("dir") == "row"
+
+# An option Tk was never told about comes back as a Tcl pixel object, not an int
+def _pixels(widget, option):
+    try:
+        return int(str(widget.cget(option)))
+    except (tk.TclError, ValueError):
+        return 0
+
+
+def _start_wrap(container, config):
+    if config.get("height_before") is None and "height" in container.keys():
+        config["height_before"] = container.cget("height")
+    _bind_wrap(container)
+    for child in container.pack_slaves():
+        if getattr(child, "_uc_spacer", False):
+            child.destroy()
+        else:
+            child.pack_forget()
+    config["count"] = 0
+    config["spacers"] = []
+    config["tail"] = None
+    for child in container.winfo_children():
+        if not getattr(child, "_uc_spacer", False):
+            child._uc_flex_packed = True
+    _wrap_layout(container, config)
+
+
+def _stop_wrap(container, config):
+    for child in container.winfo_children():
+        if child.winfo_manager() == "place":
+            child.place_forget()
+    if config.get("height_before") is not None and "height" in container.keys():
+        try:
+            container.configure(height=config["height_before"])
+        except tk.TclError:
+            pass
+    config["last_width"] = None
+    config["last_height"] = None
+
+
+def _bind_wrap(container):
+    if getattr(container, "_uc_wrap_bound", False):
+        return
+    container._uc_wrap_bound = True
+    container.bind("<Configure>",
+                   lambda event: _on_wrap_configure(container, event), add="+")
+
+
+def _on_wrap_configure(container, event):
+    if event.widget is not container:
+        return
+    config = getattr(container, "_tkwind_flex", None)
+    if not config or not _wrapping(config):
+        return
+    pending = getattr(container, "_uc_wrap_after", None)
+    if pending:
+        try:
+            container.after_cancel(pending)
+        except tk.TclError:
+            pass
+    container._uc_wrap_after = container.after(
+        RESIZE_DEBOUNCE_MS, lambda: _wrap_layout(container, config, event.width))
+
+
+# Lines of children, placed by hand because pack has no way to wrap
+def _wrap_layout(container, config, width=None):
+    if not _wrapping(config):
+        return
+    children = sorted((c for c in container.winfo_children()
+                       if not getattr(c, "_uc_spacer", False)),
+                      key=lambda c: getattr(c, "_uc_order", None) or 0)
+    if not children:
+        return
+    container.update_idletasks()
+    if not width or width <= 1:
+        width = container.winfo_width()
+    if width <= 1:
+        width = container.winfo_reqwidth()
+    # The container's own p-* padding and border, which place does not apply itself
+    padx = _pixels(container, "padx")
+    pady = _pixels(container, "pady")
+    border = _pixels(container, "bd") + _pixels(container, "highlightthickness")
+    inset_x = padx + border
+    inset_y = pady + border
+    width = max(width - 2 * inset_x, 1)
+    gap = config.get("gap", 0)
+    lines, line, used = [], [], 0
+    for child in children:
+        child_width = child.winfo_reqwidth()
+        if line and used + child_width > width:
+            lines.append(line)
+            line, used = [], 0
+        line.append((child, child_width, child.winfo_reqheight()))
+        used += child_width + gap
+    if line:
+        lines.append(line)
+    items = config.get("items")
+    y = 0
+    for line in lines:
+        line_height = max(height for _child, _width, height in line)
+        x = 0
+        for child, child_width, child_height in line:
+            offset = 0
+            if items == "center":
+                offset = (line_height - child_height) // 2
+            elif items == "end":
+                offset = line_height - child_height
+            child.place(x=inset_x + x, y=inset_y + y + offset)
+            x += child_width + gap
+        y += line_height + gap
+    # Lines, plus the gaps between them, plus the container's own padding and border
+    total = y - gap + 2 * inset_y
+    config["last_width"] = width
+    if config.get("last_height") != total and "height" in container.keys():
+        config["last_height"] = total
+        try:
+            container.configure(height=total)
+        except tk.TclError:
+            pass
+
+
+def _apply_flex(widget, style):
+    fresh = _flex_config(style)
+    if fresh:
+        config = getattr(widget, "_tkwind_flex", None)
+        if config is None:
+            widget._tkwind_flex = fresh
+            config = fresh
+            if config["wrap"]:
+                _start_wrap(widget, config)
+        else:
+            keys = ("dir", "gap", "items", "justify", "bg", "wrap")
+            changed = any(config.get(k) != fresh.get(k) for k in keys)
+            for key in keys:
+                config[key] = fresh[key]
+            if changed:
+                if _wrapping(config):
+                    _start_wrap(widget, config)
+                else:
+                    _stop_wrap(widget, config)
+                    _rebuild_flex(widget, config)
+            elif _wrapping(config):
+                _wrap_layout(widget, config)
+    parent = getattr(getattr(widget, "master", None), "_tkwind_flex", None)
+    if not parent:
+        _apply_full(widget, style)
+        return
+    # A child that changes its order makes the container pack itself again
+    order = style.get("order")
+    if getattr(widget, "_uc_order", None) != order:
+        widget._uc_order = order
+        if _wrapping(parent):
+            _wrap_layout(widget.master, parent)
+            return
+        _rebuild_flex(widget.master, parent)
+    if _wrapping(parent):
+        if getattr(widget, "_uc_flex_packed", False) and widget.winfo_manager() == "pack":
+            widget.pack_forget()
+        widget._uc_flex_packed = True
+        _wrap_layout(widget.master, parent)
+        return
+    if getattr(widget, "_uc_flex_packed", False) and widget.winfo_manager() == "pack":
+        _pack_into_flex(widget, parent, style, update=True)
+        return
+    if widget.winfo_manager():
+        return
+    _pack_into_flex(widget, parent, style)
+
+
+# A flex child packs itself once, then updates its own options in place
+def _pack_into_flex(widget, parent, style, update=False):
+    side = "top" if parent.get("dir") == "col" else "left"
+    justify = parent.get("justify", "start")
+    index = getattr(widget, "_uc_flex_index", parent.get("count", 0))
+    # Spacers stand in for justify-content, which pack has no concept of
+    if not update:
+        if justify == "end" and index == 0:
+            _spacer(widget.master, parent, side)
+        elif justify == "center":
+            _spacer(widget.master, parent, side)
+        elif justify == "between" and index > 0:
+            _spacer(widget.master, parent, side)
+    opts = {"side": side, "anchor": "center", "fill": "none", "padx": 0, "pady": 0}
+    items = parent.get("items")
+    if items == "start":
+        opts["anchor"] = "n" if side == "left" else "w"
+    elif items == "center":
+        opts["anchor"] = "center"
+    elif items == "end":
+        opts["anchor"] = "s" if side == "left" else "e"
+    elif items == "stretch":
+        opts["fill"] = "y" if side == "left" else "x"
+    if style.get("w_full") and style.get("h_full"):
+        opts["fill"] = "both"
+    elif style.get("w_full"):
+        opts["fill"] = "x"
+    elif style.get("h_full"):
+        opts["fill"] = "y"
+    gap = parent.get("gap", 0)
+    pad = gap if index > 0 else 0
+    if pad:
+        if side == "left":
+            opts["padx"] = (pad, 0)
+        else:
+            opts["pady"] = (pad, 0)
+    if update:
+        widget.pack_configure(**opts)
+        return
+    widget.pack(**opts)
+    widget._uc_flex_packed = True
+    widget._uc_flex_index = index
+    widget._uc_order = style.get("order")
+    parent["count"] = index + 1
+    # A centred row needs a closing spacer that stays last as children arrive
+    if justify == "center":
+        tail = parent.get("tail")
+        if tail is None:
+            parent["tail"] = _spacer(widget.master, parent, side)
+        else:
+            tail.pack_forget()
+            tail.pack(side=side, expand=True, fill="y" if side == "top" else "x")
+
+
+# A direction, gap or alignment change re-packs every child, spacers included
+def _rebuild_flex(container, config):
+    # Only the children the library packed move; a manual pack keeps its options
+    # Creation order is the tie breaker, so clearing order-* puts things back
+    children = sorted((c for c in container.winfo_children()
+                       if getattr(c, "_uc_flex_packed", False)),
+                      key=lambda c: getattr(c, "_uc_order", None) or 0)
+    for child in container.pack_slaves():
+        if getattr(child, "_uc_spacer", False):
+            child.destroy()
+        elif getattr(child, "_uc_flex_packed", False):
+            child.pack_forget()
+            child._uc_flex_packed = False
+    config["count"] = 0
+    config["spacers"] = []
+    config["tail"] = None
+    for child in children:
+        child._uc_flex_index = config["count"]
+        _pack_into_flex(child, config, getattr(child, "_uc_resolved", None) or {})
+
+
+# One record per styled widget, weak so a destroyed widget leaves nothing behind
+_STYLED = weakref.WeakKeyDictionary()
+
+
+# The window width decides which breakpoint is live, never the screen width
+# The window width decides which breakpoint is live, never the screen width
+def _window_width(widget):
+    top = widget.winfo_toplevel()
+    width = getattr(top, "_uc_width", None)
+    if not width or width <= 1:
+        width = top.winfo_width()
+    return width if width > 1 else 0
+
+
+def _active_breakpoint(width):
+    active = None
+    for name, min_width in BREAKPOINTS:
+        if width >= min_width:
+            active = name
+    return active
+
+
+# Base style, then every breakpoint at or below the current width, in order
+def _resolve(style, width):
+    resolved = {k: v for k, v in style.items() if k != "responsive"}
+    responsive = style.get("responsive") or {}
+    for name, min_width in BREAKPOINTS:
+        if width >= min_width and name in responsive:
+            resolved.update(responsive[name])
+    resolved["breakpoint"] = _active_breakpoint(width)
+    return _normalize(resolved)
+
+
+def _bind_resize(widget):
+    root = widget.winfo_toplevel()
+    if getattr(root, "_uc_resize_bound", False):
+        return
+    root._uc_resize_bound = True
+    root.bind("<Configure>", lambda event: _on_configure(root, event), add="+")
+
+
+# Configure fires for every child too, so filter to the window and debounce
+def _on_configure(root, event):
+    if event.widget is not root:
+        return
+    root._uc_width = event.width
+    pending = getattr(root, "_uc_resize_after", None)
+    if pending:
+        try:
+            root.after_cancel(pending)
+        except tk.TclError:
+            pass
+    root._uc_resize_after = root.after(RESIZE_DEBOUNCE_MS, lambda: _refresh(root))
+
+
+def _refresh(root):
+    root._uc_resize_after = None
+    width = getattr(root, "_uc_width", None) or root.winfo_width()
+    for widget, record in list(_STYLED.items()):
+        try:
+            if widget.winfo_toplevel() is not root:
+                continue
+            resolved = _resolve(record["style"], width)
+            if resolved.get("breakpoint") == record.get("active"):
+                continue
+            record["active"] = resolved.get("breakpoint")
+            _apply_style(widget, resolved, reset=True)
+        except tk.TclError:
+            _STYLED.pop(widget, None)
+
+
+# Truncate: shorten the text until it fits the width the widget was given
+def _bind_truncate(widget):
+    if getattr(widget, "_uc_truncate_bound", False):
+        return
+    widget._uc_truncate_bound = True
+    widget._uc_truncate_full = widget.cget("text")
+    widget.bind("<Configure>", lambda event: _apply_truncate(widget), add="+")
+    # The first Configure can arrive before the widget has a width, so try again
+    widget.after(1, lambda: _apply_truncate(widget))
+
+
+def _apply_truncate(widget):
+    full = getattr(widget, "_uc_truncate_full", None)
+    if not full:
+        return
+    try:
+        font_name = widget.cget("font")
+    except tk.TclError:
+        font_name = ""
+    padx = _pixels(widget, "padx")
+    try:
+        font = tkfont.Font(font=font_name) if font_name else tkfont.nametofont("TkDefaultFont")
+    except tk.TclError:
+        return
+    available = widget.winfo_width() - 2 * padx - 2
+    if available <= 1:
+        return
+    if font.measure(full) <= available:
+        if widget.cget("text") != full:
+            widget.configure(text=full)
+        return
+    low, high = 0, len(full)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if font.measure(full[:middle] + "...") <= available:
+            low = middle
+        else:
+            high = middle - 1
+    shortened = full[:low] + "..."
+    if widget.cget("text") != shortened:
+        widget.configure(text=shortened)
+
+
+def _apply_style(widget, style, reset=False):
+    if isinstance(widget, ttk.Widget):
+        _apply_ttk(widget, style, reset)
+    else:
+        _apply_tk(widget, style, reset)
+    widget._uc_resolved = style
+    if style.get("truncate"):
+        _bind_truncate(widget)
+    _apply_flex(widget, style)
+
+
+def apply(widget, classes="", **overrides):
+    """Style a widget from a class string and return the resolved style."""
+    style = parse(classes)
+    if overrides:
+        states = style.get("states")
+        style = _merge(style, overrides)
+        if states:
+            style["states"] = states
+    record = {"classes": classes, "style": style, "active": None}
+    widget._uc_record = record
+    _STYLED[widget] = record
+    _bind_resize(widget)
+    resolved = _resolve(style, _window_width(widget))
+    record["active"] = resolved.get("breakpoint")
+    _apply_style(widget, resolved)
+    return resolved
+
+
+# Font tuple for Tk; a negative size means pixels
+def _font(style):
+    if not any(k in style for k in ("font_size", "font_weight", "font_slant")):
+        return None
+    family = style.get("font_family", THEME["font_family"])
+    size = style.get("font_size", THEME["font_sizes"]["base"])
+    weight = style.get("font_weight", "normal")
+    slant = style.get("font_slant", "roman")
+    return (family, -int(size), weight, slant)
+
+
+# Classic tk widgets: translate the style into widget options
+def _tk_options(widget, style):
+    opts = {}
+    bg, fg = style.get("bg"), style.get("fg")
+    if _paintable(bg):
+        opts["bg"] = bg
+    if _paintable(fg):
+        opts["fg"] = fg
+    font = _font(style)
+    if font:
+        opts["font"] = font
+    if style.get("underline") or style.get("overstrike"):
+        opts["font"] = _decorated_font(style)
+    for key in ("padx", "pady"):
+        if key in style:
+            opts[key] = style[key]
+    if widget.winfo_class() in _PIXEL_SIZE_CLASSES:
+        for key in ("width", "height"):
+            if key in style:
+                opts[key] = style[key]
+    if style.get("relief") and style.get("border_width"):
+        opts["bd"] = style["border_width"]
+        opts["relief"] = style["relief"]
+    elif style.get("border_width") and _paintable(style.get("border_color")):
+        opts["highlightthickness"] = style["border_width"]
+        opts["highlightbackground"] = style["border_color"]
+        opts["highlightcolor"] = style["border_color"]
+    if style.get("align_x"):
+        opts["anchor"] = style["align_x"]
+        opts["justify"] = {"w": "left", "center": "center", "e": "right"}[style["align_x"]]
+    if style.get("ring_width") is not None:
+        # A ring is the highlight ring Tk already draws around a widget
+        if style["ring_width"]:
+            ring = style.get("ring_color") or THEME["ring_default"]
+            opts["highlightthickness"] = style["ring_width"]
+            opts["highlightbackground"] = ring
+            opts["highlightcolor"] = ring
+        else:
+            opts["highlightthickness"] = 0
+    if style.get("cursor"):
+        opts["cursor"] = style["cursor"]
+    if "leading" in style:
+        opts["spacing2"] = style["leading"]
+    if widget.winfo_class() in ("Button", "Checkbutton", "Radiobutton"):
+        # Classic buttons switch to activebackground while the pointer is over them,
+        # which would hide any hover-* colour, so keep the two in step.
+        opts["relief"] = "flat"
+        opts["bd"] = 0
+        if _paintable(bg):
+            opts["activebackground"] = bg
+        if _paintable(fg):
+            opts["activeforeground"] = fg
+    return opts
+
+
+# Apply only the options this widget actually supports
+def _tk_configure(widget, style, reset=False):
+    supported = set(widget.keys())
+    opts = _tk_options(widget, style)
+    real = {k: v for k, v in opts.items() if k in supported}
+    if reset:
+        # Remember what an option was before the library first set it, so a
+        # breakpoint that stops applying a class can put the old value back
+        originals = widget.__dict__.setdefault("_uc_originals", {})
+        for key in list(originals):
+            if key not in real:
+                try:
+                    widget.configure(**{key: originals.pop(key)})
+                except tk.TclError:
+                    originals.pop(key, None)
+        for key in real:
+            if key not in originals:
+                originals[key] = widget.cget(key)
+    if real:
+        widget.configure(**real)
+    return real
+
+
+def _apply_tk(widget, style, reset=False):
+    _tk_configure(widget, style, reset)
+    hover = style.get("states", {}).get("hover")
+    if hover:
+        _bind_hover(widget,
+                    lambda: _tk_configure(widget, _merge(style, hover)),
+                    lambda: _tk_configure(widget, style))
+    else:
+        _clear_hover(widget)
+
+
+# ttk widgets: swap between two cached styles on hover
+def _apply_ttk(widget, style, reset=False):
+    _use_clam(widget)
+    base_name = _ttk_style(widget, style)
+    widget.configure(style=base_name)
+    if style.get("cursor"):
+        try:
+            widget.configure(cursor=style["cursor"])
+        except tk.TclError:
+            pass
+    if style.get("underline") or style.get("overstrike"):
+        # Not every ttk widget has a font option, so this is best effort
+        try:
+            if getattr(widget, "_uc_font_before", None) is None:
+                widget._uc_font_before = widget.cget("font")
+            widget.configure(font=_decorated_font(style))
+        except tk.TclError:
+            pass
+    elif getattr(widget, "_uc_font_before", None) is not None:
+        try:
+            widget.configure(font=widget._uc_font_before)
+        except tk.TclError:
+            pass
+        widget._uc_font_before = None
+
+    hover = style.get("states", {}).get("hover")
+    if hover:
+        hover_name = _ttk_style(widget, _merge(style, hover), variant="h")
+        _bind_hover(widget,
+                    lambda: widget.configure(style=hover_name),
+                    lambda: widget.configure(style=base_name))
+    else:
+        _clear_hover(widget)
+
+
+# Hover bindings, added without dropping the caller's own ones
+def _bind_hover(widget, on_enter, on_leave):
+    old = getattr(widget, "_uc_hover_ids", ())
+    if old:
+        widget.unbind("<Enter>", old[0])
+        widget.unbind("<Leave>", old[1])
+    enter_id = widget.bind("<Enter>", lambda _e: on_enter(), add="+")
+    leave_id = widget.bind("<Leave>", lambda _e: on_leave(), add="+")
+    widget._uc_hover_ids = (enter_id, leave_id)
+
+
+def _clear_hover(widget):
+    old = getattr(widget, "_uc_hover_ids", ())
+    if old:
+        widget.unbind("<Enter>", old[0])
+        widget.unbind("<Leave>", old[1])
+        widget._uc_hover_ids = ()
+
+
+# clam is the only stock theme that honours background and foreground
+def _use_clam(widget):
+    root = widget.winfo_toplevel()
+    if getattr(root, "_uc_theme_checked", False):
+        return
+    style = ttk.Style(widget)
+    if style.theme_use() != "clam" and "clam" in style.theme_names():
+        style.theme_use("clam")
+    root._uc_theme_checked = True
+
+
+# Build a ttk style once per unique look, named by a hash of that look
+def _ttk_style(widget, style, variant=""):
+    global STYLE_BUILD_COUNT
+    root = widget.winfo_toplevel()
+    cache = root.__dict__.setdefault("_uc_style_cache", {})
+
+    states = style.get("states", {})
+    payload = {"base": {k: v for k, v in style.items() if k != "states"}}
+    if variant == "":
+        payload["disabled"] = states.get("disabled")
+    digest = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
+    name = f"UC{variant}{digest}.{widget.winfo_class()}"
+    if name in cache:
+        return name
+
+    ttk_style = ttk.Style(widget)
+    bg = style.get("bg", "") if _paintable(style.get("bg")) else ""
+    fg = style.get("fg", "") if _paintable(style.get("fg")) else ""
+    opts = {}
+    if bg:
+        opts["background"] = bg
+    if fg:
+        opts["foreground"] = fg
+    font = _font(style)
+    if font:
+        opts["font"] = font
+    if style.get("align_x"):
+        opts["anchor"] = style["align_x"]
+        opts["justify"] = {"w": "left", "center": "center", "e": "right"}[style["align_x"]]
+    if "padx" in style or "pady" in style:
+        opts["padding"] = (style.get("padx", 0), style.get("pady", 0))
+    if "border_width" in style:
+        opts["borderwidth"] = style["border_width"]
+        opts["relief"] = "solid" if style["border_width"] else "flat"
+        edge = style.get("border_color", bg)
+        edge = edge if _paintable(edge) else bg
+    else:
+        opts["borderwidth"] = 0
+        opts["relief"] = "flat"
+        edge = bg
+    opts.update(bordercolor=edge, lightcolor=edge, darkcolor=edge, focuscolor=bg or edge)
+    ttk_style.configure(name, **opts)
+
+    # Overwrite the state map inherited from the theme's own TButton
+    disabled = states.get("disabled", {}) if variant == "" else {}
+    pressed = states.get("hover", {}).get("bg", bg) if variant == "" else bg
+    if bg:
+        ttk_style.map(name, background=[("disabled", disabled.get("bg", bg)),
+                                        ("pressed", pressed),
+                                        ("active", bg)])
+    if fg:
+        ttk_style.map(name, foreground=[("disabled", disabled.get("fg", fg)),
+                                        ("active", fg)])
+
+    cache[name] = style
+    STYLE_BUILD_COUNT += 1
+    return name
+
+
+# Demo window: a card, a heading, body text and two buttons
+CARD_BG = "bg-white"
+
+
+def build_demo():
+    """Build the demo window and return (root, widgets)."""
+    root = tk.Tk()
+    root.title("utility classes for Tk")
+    root.configure(bg=THEME["colors"]["slate"][100])
+
+    page = tk.Frame(root)
+    apply(page, "bg-slate-100 p-6")
+    page.pack(fill="both", expand=True)
+
+    card = tk.Frame(page)
+    apply(card, "bg-white p-6 border border-slate-200 rounded-lg")
+    card.pack(fill="x")
+
+    heading = tk.Label(card, text="Monthly report", anchor="w")
+    apply(heading, CARD_BG + " fg-slate-900 text-xl font-bold pb-1")
+    heading.pack(fill="x")
+
+    body = tk.Label(
+        card,
+        text="Every widget on this card is styled by a class string. "
+             "Nothing here sets bg, fg, font or padding by hand.",
+        anchor="w", justify="left", wraplength=380,
+    )
+    apply(body, CARD_BG + " fg-slate-500 text-sm pb-4")
+    body.pack(fill="x")
+
+    divider = tk.Frame(card)
+    apply(divider, "bg-slate-200 h-px")
+    divider.pack(fill="x", pady=(0, 16))
+
+    row = tk.Frame(card)
+    apply(row, CARD_BG)
+    row.pack(fill="x")
+
+    primary = ttk.Button(row, text="Save changes")
+    apply(primary, "bg-blue-600 fg-white text-sm font-bold px-4 py-2 "
+                   "hover-bg-blue-700 disabled-bg-slate-300 disabled-fg-slate-500")
+    primary.pack(side="left")
+
+    secondary = ttk.Button(row, text="Cancel")
+    apply(secondary, "bg-white fg-slate-700 text-sm font-bold px-4 py-2 "
+                     "border border-slate-300 hover-bg-slate-50")
+    secondary.pack(side="left", padx=(8, 0))
+
+    root.update_idletasks()
+    return root, {"page": page, "card": card, "heading": heading, "body": body,
+                  "divider": divider, "row": row,
+                  "primary": primary, "secondary": secondary}
+
+
+if __name__ == "__main__":
+    demo_root, _widgets = build_demo()
+    demo_root.mainloop()
