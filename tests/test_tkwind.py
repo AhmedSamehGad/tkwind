@@ -7,11 +7,14 @@ On a headless machine run them under a virtual display:
     xvfb-run -a python -m unittest discover -s tests -v
 """
 
+import contextlib
+import io
 import os
 import re
 import sys
 import unittest
 import warnings
+import weakref
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1545,6 +1548,106 @@ class DescribeTests(unittest.TestCase):
         uc._refresh(ROOT)
         ROOT.update()
         self.assertIn("Background white", uc.describe(label))
+
+
+class DescribeMarkerTests(unittest.TestCase):
+    """The word describe in a class string: the widget prints itself on open."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.stop_describe()
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+
+    def printed(self):
+        """Whatever the library wrote to stdout while the window settled."""
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ROOT.update()
+        return buffer.getvalue()
+
+    def test_the_word_is_a_marker_and_not_a_utility(self):
+        self.assertEqual(uc.parse("describe"), {"describe": True})
+        label = tk.Label(self.page, text="hi")
+        style = uc.apply(label, "bg-white describe")
+        self.assertTrue(style["describe"])
+        self.assertEqual(label.cget("bg"), "#ffffff")
+
+    def test_a_marked_widget_prints_when_the_window_opens(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-slate-900 fg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertIn('A label reading "Monthly report".', text)
+        self.assertIn("Background slate-900, a very dark grey-blue.", text)
+
+    def test_nothing_prints_without_the_marker(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white fg-slate-900")
+        label.pack()
+        self.assertEqual(self.printed(), "")
+
+    def test_every_marked_widget_prints_in_screen_order(self):
+        card = tk.Frame(self.page)
+        uc.apply(card, "bg-white p-2")
+        card.pack()
+        label = tk.Label(card, text="Inside the card")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white describe")
+        button.pack()
+        text = self.printed()
+        self.assertIn('A label reading "Inside the card".', text)
+        self.assertIn('A ttk button reading "Save".', text)
+        self.assertLess(text.index("Inside the card"), text.index("Save"))
+
+    def test_a_marked_widget_keeps_its_look(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-blue-600 fg-white p-4 describe")
+        label.pack()
+        self.printed()
+        self.assertEqual(label.cget("bg"), "#2563eb")
+        self.assertEqual(label.cget("fg"), "#ffffff")
+        self.assertEqual(uc._pixels(label, "padx"), 16)
+
+    def test_the_marker_survives_a_second_apply(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        uc.apply(label, "fg-slate-900")
+        self.assertIn("describe", label._uc_record["classes"])
+        self.assertIn('A label reading "hi".', self.printed())
+
+    def test_stop_describe_takes_the_marker_off(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        uc.stop_describe()
+        self.assertNotIn("describe", label._uc_record["classes"])
+        self.assertNotIn("describe", label._uc_record["style"])
+        self.assertEqual(self.printed(), "")
+
+    def test_stop_describe_before_the_window_opens_prints_nothing(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        uc.stop_describe()
+        self.assertEqual(self.printed(), "")
+
+    def test_undescribe_is_the_same_switch(self):
+        self.assertIs(uc.undescribe, uc.stop_describe)
+
+    def test_a_marked_ttk_widget_prints(self):
+        button = ttk.Button(self.page, text="Save changes")
+        uc.apply(button, "bg-blue-600 fg-white describe")
+        button.pack()
+        text = self.printed()
+        self.assertIn('A ttk button reading "Save changes".', text)
 
 
 class RegressionTests(unittest.TestCase):
