@@ -312,9 +312,9 @@ save = ttk.Button(card, text="Save changes")
 uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg describe")
 ```
 
-Nothing else in the application calls anything. The window opens, and every marked widget says
-its own description, one after another, the top of the screen first. On Windows with NVDA
-installed it is spoken; anywhere else it is printed:
+Nothing else in the application calls anything. The window opens, and the window itself is read
+out first, then every marked widget in it, one after another, the top of the screen first. On
+Windows with NVDA installed it is spoken; anywhere else it is printed:
 
 ```
 A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep blue.
@@ -345,6 +345,45 @@ be read by walking through it with Tab, and a description that was just read out
 `uc.describe_speech(False)` turns the speaking off and `uc.describe_speech(True)` turns it back
 on; `uc.describe_speech()` with no argument says which it is. Speech is on by default wherever a
 voice can be reached.
+
+### The whole window, and the walk through it
+
+Two keys work on any window that has a marked widget in it:
+
+- **Ctrl+Shift+D** describes the whole window: the window itself with its title and size, then
+  every widget inside it in layout order, each with what it is, the text it shows, its own size,
+  how much of the window's width and height it takes, and where it sits.
+- **F8** and **Shift+F8** walk the window one widget at a time, forwards and back, reading each
+  one as it lands on it. The walk covers every widget, including the ones that cannot take the
+  keyboard: a Label never gets focus, so Tab alone would never reach it. It never moves the real
+  keyboard focus, the list is fixed when the walk starts so pressing F8 again goes on through the
+  same widgets, and it starts again from the top once the window has been described.
+
+Ctrl+Tab would have been the obvious key for the walk, but ttk's own Notebook already cycles its
+tabs with it, so the walk uses F8, which Tk binds to nothing at all. NVDA only takes a key while
+its own modifier is held down, so plain F8 reaches the application.
+
+The same picture is a call, for anything that wants it in code:
+
+```python
+print(uc.describe_window(root))                    # the whole window, one paragraph
+for line in uc.describe_window(root, lines=True):  # one widget per line
+    print(line)
+```
+
+which reads like this:
+
+```
+The window "Monthly report", 480 by 320 pixels, holding 5 widgets. A frame, 480 by 320 pixels, it
+takes 100 percent of the window's width and 100 percent of its height, in the middle. A label
+reading "Monthly report", 432 by 38 pixels, it takes 90 percent of the window's width and 12
+percent of its height, across the top.
+```
+
+The percentages are the widget's measured width and height against the window's measured width and
+height, rounded to the nearest whole number, and "less than 1 percent" where a widget is too small
+to round up. The position is the widget's centre against the window, cut into thirds: top, middle
+or bottom, and left, centre or right.
 
 With no NVDA, with NVDA not running, on Linux or macOS, or with speech turned off, there is no
 voice to use: the descriptions are printed to the console exactly as they were before there was

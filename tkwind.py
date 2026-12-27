@@ -2396,22 +2396,20 @@ def _widget_words(widget):
     return "ttk " + word if isinstance(widget, ttk.Widget) else word
 
 
+def _identity_words(widget):
+    """'A ttk button reading "Save changes"', with no full stop of its own."""
+    words = _widget_words(widget)
+    shown = _shown_text(widget)
+    if not shown:
+        return "A " + words
+    return "A %s %s" % (words, shown)
+
+
 def _identity(widget):
     """'A ttk button reading "Save changes".'"""
-    words = _widget_words(widget)
-    text = ""
-    try:
-        if "text" in widget.keys():
-            text = str(widget.cget("text") or "").split("\n")[0].strip()
-    except tk.TclError:
-        text = ""
-    if not text:
-        return "A %s." % words
-    if len(text) > 60:
-        text = text[:57].rstrip() + "..."
-    # the quote closes on the text's own full stop when it has one
-    ending = "" if text.endswith((".", "!", "?")) else "."
-    return 'A %s reading "%s"%s' % (words, text, ending)
+    sentence = _identity_words(widget)
+    # a quote closes on the text's own full stop, so only add one when it is open
+    return sentence if sentence.endswith(('"', ".")) else sentence + "."
 
 
 def _size_sentence(widget):
@@ -2709,19 +2707,38 @@ def describe_classes(classes, lines=False):
 #
 #     uc.apply(save, "bg-blue-600 fg-white describe")
 #
-# When the window opens, every marked widget prints its own description, so a
-# screen can be read out without a print call in the application. One call,
-# stop_describe(), takes the marker off every widget and stops the printing.
+# When the window opens, the window itself is read out and then every marked
+# widget in it, so a screen can be heard without a print call in the
+# application. Two keys read it again at any moment: one describes the whole
+# window, the other walks it widget by widget. One call, stop_describe(), takes
+# the marker off every widget and stops all of it.
+
+# How long the window is left to settle before it is read out on opening
+OPENING_DELAY_MS = 600
+
+# The whole window, and the walk through it one widget at a time. Ctrl+Tab is
+# taken by ttk's own Notebook, which cycles its tabs with it, so the walk uses
+# F8, which Tk binds to nothing at all. NVDA only takes a key while its own
+# modifier is held, so plain F8 reaches the application.
+DESCRIBE_WINDOW_KEY = "<Control-Shift-D>"
+WALK_FORWARD_KEY = "<F8>"
+WALK_BACK_KEY = "<Shift-F8>"
 
 # Widgets carrying the marker, weak so a destroyed widget leaves nothing behind
 _MARKED = weakref.WeakSet()
 
-# Windows that have printed already, and the after() id waiting to print them
+# Windows that have been read out already, and the after() id waiting to read them
 _DESCRIBE_PRINTED = weakref.WeakSet()
 _DESCRIBE_PENDING = {}
 
+# Windows with the marker bound to them, so stop_describe() can let them go
+_DESCRIBE_ROOTS = weakref.WeakSet()
+
 # One switch for the whole process: stop_describe() turns it off for good
 _DESCRIBE_ON = True
+
+# Where each window's walk has got to: its widgets and the one it last read
+_WALK = {}
 
 
 def _mark(widget):
@@ -2734,8 +2751,10 @@ def _mark(widget):
 
 
 def _arm_describe(widget):
-    """Arrange for this widget's window to print its marked widgets on opening."""
+    """Arrange for this widget's window to be read out when it opens."""
     root = widget.winfo_toplevel()
+    _DESCRIBE_ROOTS.add(root)
+    _bind_describe_keys(root)
     if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
         return
     if not getattr(root, "_uc_describe_bound", False):
@@ -2753,20 +2772,23 @@ def _on_describe_map(root, event):
 
 
 def _schedule_describe(root):
+    """Read the window out once it has settled, so the sizes in it are real."""
     if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
         return
     try:
-        _DESCRIBE_PENDING[root] = root.after_idle(lambda: _print_marked(root))
+        _DESCRIBE_PENDING[root] = root.after(
+            OPENING_DELAY_MS, lambda: _print_marked(root))
     except tk.TclError:
         pass
 
 
 def _print_marked(root):
-    """Read out every marked widget in the window, top of the screen first.
+    """Read the window out: the window itself, then every marked widget in it.
 
-    With a voice the descriptions are spoken; without one, or with speech turned
-    off, they are printed to the console exactly as they were before there was
-    any speech.
+    Every marked widget is read, whether or not it can take the keyboard: a Label
+    never gets focus, and it still belongs in the picture. The voice is cancelled
+    once, at the start, and the descriptions are then queued in order with
+    nothing cancelled in between, so none of them is lost.
     """
     _DESCRIBE_PENDING.pop(root, None)
     if root in _DESCRIBE_PRINTED:
@@ -2776,15 +2798,28 @@ def _print_marked(root):
         root.update_idletasks()
     except tk.TclError:
         return
-    printed = False
-    for widget in _marked_in(root):
-        text = describe(widget)
-        if _say(widget, text):
-            continue
-        if printed:
-            print()
-        print(text)
-        printed = True
+    widgets = list(_marked_in(root))
+    lines = [_window_sentence(root)] + [describe(widget) for widget in widgets]
+    _read_out(lines, widgets)
+    _restart_walk(root)
+
+
+def _read_out(lines, widgets=()):
+    """Say these lines out loud, or print them when there is no voice to say them."""
+    voice = _voice()
+    if voice is None:
+        for index, line in enumerate(lines):
+            if index:
+                print()
+            print(line)
+        return
+    voice.cancel()
+    now = time.monotonic()
+    for index, line in enumerate(lines):
+        if index:
+            # the widget that line described has just been read out
+            _SPOKEN_AT[widgets[index - 1]] = now
+        voice.speak(line)
 
 
 def _marked_in(widget):
@@ -2799,6 +2834,221 @@ def _marked_in(widget):
         if _is_overlay(child):
             continue
         yield from _marked_in(child)
+
+
+def _widgets_in(window):
+    """Every widget inside a window, in layout order, the corner masks left out."""
+    try:
+        children = window.winfo_children()
+    except tk.TclError:
+        return
+    for child in children:
+        if _is_overlay(child):
+            continue
+        yield child
+        yield from _widgets_in(child)
+
+
+def _shown_text(widget):
+    """'reading "Save changes".', or "" when the widget shows no text of its own."""
+    text = ""
+    try:
+        if "text" in widget.keys():
+            text = str(widget.cget("text") or "")
+        elif widget.winfo_class() in ("Entry", "TEntry"):
+            text = str(widget.get() or "")
+    except (tk.TclError, AttributeError):
+        text = ""
+    text = text.split("\n")[0].strip()
+    if not text:
+        return ""
+    if len(text) > 60:
+        text = text[:57].rstrip() + "..."
+    # the quote closes on the text's own full stop when it has one
+    ending = "" if text.endswith((".", "!", "?")) else "."
+    return 'reading "%s"%s' % (text, ending)
+
+
+def _percent_words(part, whole):
+    """How much of the window one side of a widget takes, in words."""
+    if whole <= 0:
+        return "none of"
+    share = int(round(part * 100.0 / whole))
+    if share <= 0:
+        return "less than 1 percent of"
+    return "%d percent of" % share
+
+
+_POSITION_WORDS = {
+    ("top", "left"): "at the top left",
+    ("top", "centre"): "across the top",
+    ("top", "right"): "at the top right",
+    ("middle", "left"): "down the left side",
+    ("middle", "centre"): "in the middle",
+    ("middle", "right"): "down the right side",
+    ("bottom", "left"): "at the bottom left",
+    ("bottom", "centre"): "across the bottom",
+    ("bottom", "right"): "at the bottom right",
+}
+
+
+def _position_words(window, widget):
+    """Where a widget sits: top, middle or bottom, and left, centre or right."""
+    win_width = max(window.winfo_width(), 1)
+    win_height = max(window.winfo_height(), 1)
+    try:
+        left = widget.winfo_rootx() - window.winfo_rootx()
+        top = widget.winfo_rooty() - window.winfo_rooty()
+    except tk.TclError:
+        return "somewhere in the window"
+    across = left + widget.winfo_width() / 2.0
+    down = top + widget.winfo_height() / 2.0
+    side = ("left" if across < win_width / 3.0
+            else "right" if across > win_width * 2 / 3.0 else "centre")
+    band = ("top" if down < win_height / 3.0
+            else "bottom" if down > win_height * 2 / 3.0 else "middle")
+    return _POSITION_WORDS[(band, side)]
+
+
+def _share_clause(window, widget):
+    """How much of the window the widget takes, and where it sits, as a clause."""
+    return "it takes %s the window's width and %s its height, %s" % (
+        _percent_words(widget.winfo_width(), window.winfo_width()),
+        _percent_words(widget.winfo_height(), window.winfo_height()),
+        _position_words(window, widget))
+
+
+def _share_sentence(window, widget):
+    clause = _share_clause(window, widget)
+    return clause[:1].upper() + clause[1:] + "."
+
+
+def _window_sentence(window):
+    """'The window "Monthly report", 480 by 320 pixels, holding 5 widgets.'"""
+    try:
+        title = str(window.title() or "").strip()
+    except (tk.TclError, AttributeError):
+        title = ""
+    sentence = "The window"
+    if title:
+        sentence += ' "%s"' % title
+    width, height = window.winfo_width(), window.winfo_height()
+    if width > 1 and height > 1:
+        sentence += ", %d by %d pixels" % (width, height)
+    count = len(list(_widgets_in(window)))
+    if count:
+        sentence += ", holding %d widget%s" % (count, "" if count == 1 else "s")
+    return sentence + "."
+
+
+def _place_sentence(window, widget):
+    """One widget in the window's picture: what it is, its size, its share, where."""
+    sentence = _identity_words(widget)
+    if sentence.endswith("."):
+        sentence = sentence[:-1]
+    sentence += ", %d by %d pixels, %s" % (
+        widget.winfo_width(), widget.winfo_height(), _share_clause(window, widget))
+    return sentence + "."
+
+
+def describe_window(window=None, lines=False):
+    """Describe a whole window: the window itself, then everything inside it.
+
+    Every widget comes in layout order with what it is, the text it shows, its own
+    size, how much of the window's width and height it takes, and where it sits.
+    With no window it takes the one the keyboard is in, or the default root.
+    `lines=True` gives one sentence per line instead of one paragraph.
+    """
+    if window is None:
+        window = _focus_window()
+    if window is None:
+        return [] if lines else ""
+    try:
+        window.update_idletasks()
+    except tk.TclError:
+        pass
+    parts = [_window_sentence(window)]
+    for widget in _widgets_in(window):
+        parts.append(_place_sentence(window, widget))
+    return parts if lines else " ".join(parts)
+
+
+def _focus_window():
+    """The window the keyboard is in, or the default root, or None."""
+    root = getattr(tk, "_default_root", None)
+    if root is None:
+        return None
+    try:
+        focused = root.focus_get()
+    except (tk.TclError, KeyError):
+        focused = None
+    return focused.winfo_toplevel() if focused is not None else root
+
+
+def _bind_describe_keys(root):
+    """Put the two keys on a window: the whole window, and the walk through it."""
+    if getattr(root, "_uc_describe_key_ids", None):
+        return
+    root._uc_describe_key_ids = (
+        root.bind(DESCRIBE_WINDOW_KEY, lambda event: _read_window(root), add="+"),
+        root.bind(WALK_FORWARD_KEY, lambda event: _walk(root, 1), add="+"),
+        root.bind(WALK_BACK_KEY, lambda event: _walk(root, -1), add="+"),
+    )
+
+
+def _unbind_describe_keys(root):
+    ids = getattr(root, "_uc_describe_key_ids", None) or ()
+    for sequence, funcid in zip((DESCRIBE_WINDOW_KEY, WALK_FORWARD_KEY, WALK_BACK_KEY),
+                                ids):
+        try:
+            root.unbind(sequence, funcid)
+        except tk.TclError:
+            pass
+    root._uc_describe_key_ids = None
+    _WALK.pop(root, None)
+
+
+def _read_window(root):
+    """Read the whole window out, from whichever widget has the keyboard."""
+    _read_out([describe_window(_focus_window() or root)])
+    _restart_walk(root)
+
+
+def _restart_walk(root):
+    """Start the walk again at the top of the window."""
+    window = _focus_window() or root
+    _WALK[root] = {"window": window, "widgets": list(_widgets_in(window)), "index": -1}
+
+
+def _walk(root, step):
+    """Read the next widget of the window out, or the one before it.
+
+    The list is fixed when the walk starts, so pressing the key again goes on
+    through the same widgets in the same order, and the real keyboard focus is
+    never moved.
+    """
+    state = _WALK.get(root)
+    if state is None:
+        window = _focus_window() or root
+        state = {"window": window, "widgets": list(_widgets_in(window)), "index": -1}
+        _WALK[root] = state
+    widgets = [widget for widget in state["widgets"] if _alive(widget)]
+    if not widgets:
+        return
+    state["widgets"] = widgets
+    if state["index"] < 0 and step < 0:
+        state["index"] = len(widgets) - 1
+    else:
+        state["index"] = (state["index"] + step) % len(widgets)
+    widget = widgets[state["index"]]
+    _read_out([describe(widget) + " " + _share_sentence(state["window"], widget)])
+
+
+def _alive(widget):
+    try:
+        return bool(widget.winfo_exists())
+    except tk.TclError:
+        return False
 
 
 # --- speaking the descriptions ----------------------------------------------
@@ -3001,10 +3251,11 @@ def describe_speech(on=None):
 
 
 def stop_describe():
-    """Undo the describe marker: take it off every widget and stop the printing.
+    """Undo the describe marker: take it off every widget and stop the reading.
 
     After this the application behaves as if the word had never been written in
-    a class string: nothing prints, and no widget carries the marker.
+    a class string: nothing is read out, no key is bound, and no widget carries
+    the marker.
     """
     global _DESCRIBE_ON
     _DESCRIBE_ON = False
@@ -3016,9 +3267,11 @@ def stop_describe():
         except tk.TclError:
             pass
         _DESCRIBE_PENDING.pop(root, None)
-    for root in list(_DESCRIBE_PRINTED):
+    for root in list(_DESCRIBE_ROOTS):
+        _DESCRIBE_ROOTS.discard(root)
         _DESCRIBE_PRINTED.discard(root)
         _unbind_describe(root)
+        _unbind_describe_keys(root)
 
 
 def _unbind_describe(root):
