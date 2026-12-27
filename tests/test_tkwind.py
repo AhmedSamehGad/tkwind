@@ -2155,6 +2155,53 @@ class DescribeKeysTests(unittest.TestCase):
         self.press(self.NEXT_KEY)
         self.assertEqual(self.voice.said, [])
 
+    # state 5 is Control and Shift together; state 7 adds Caps Lock, which is what
+    # arrives when Caps Lock is on and a letter is pressed with Shift held
+    CAPS_OFF, CAPS_ON = 5, 7
+
+    def press_with(self, keysym, state):
+        """Press a letter, with Caps Lock off or on, in either case."""
+        ROOT.focus_force()
+        ROOT.update()
+        ROOT.event_generate("<KeyPress>", keysym=keysym, state=state)
+        ROOT.update()
+
+    def test_the_window_key_fires_with_caps_lock_off_and_on(self):
+        widgets = len(list(uc._widgets_in(ROOT)))
+        for keysym in ("d", "D"):
+            for state in (self.CAPS_OFF, self.CAPS_ON):
+                mark = len(self.voice.said)
+                self.press_with(keysym, state)
+                new = self.voice.said[mark:]
+                # one whole run of the window: the shape, the bridge, then each in full
+                self.assertEqual(len(new), 2 + 2 * widgets, (keysym, state, new))
+                self.assertTrue(new[0].startswith("The window"), (keysym, state, new))
+                self.assertIn(uc.DETAIL_BRIDGE, new, (keysym, state))
+
+    def test_the_walk_key_fires_with_caps_lock_off_and_on(self):
+        widgets = list(uc._widgets_in(ROOT))
+        presses = [("j", self.CAPS_OFF), ("j", self.CAPS_ON),
+                   ("J", self.CAPS_OFF), ("J", self.CAPS_ON)]
+        for index, (keysym, state) in enumerate(presses):
+            mark = len(self.voice.said)
+            self.press_with(keysym, state)
+            new = self.voice.said[mark:]
+            self.assertEqual(len(new), 1, (keysym, state, new))
+            self.assertTrue(new[0].startswith(self.describe_one(widgets[index])),
+                            (keysym, state, new))
+
+    def test_the_back_key_fires_with_caps_lock_on(self):
+        self.press_with("k", self.CAPS_ON)
+        self.assertEqual(len(self.voice.said), 1)
+        last = list(uc._widgets_in(ROOT))[-1]
+        self.assertTrue(self.voice.said[0].startswith(self.describe_one(last)))
+
+    def test_each_letter_key_is_bound_with_caps_lock_too(self):
+        for key in (uc.DESCRIBE_WINDOW_KEY, uc.WALK_FORWARD_KEY, uc.WALK_BACK_KEY):
+            self.assertTrue(ROOT.bind(key), key)
+            self.assertTrue(ROOT.bind(uc._with_lock(key)), key)
+        self.assertEqual(uc._with_lock("<Control-Shift-J>"), "<Control-Shift-Lock-J>")
+
     def test_the_walk_is_on_the_home_row_letters(self):
         self.assertEqual(uc.WALK_FORWARD_KEY, "<Control-Shift-J>")
         self.assertEqual(uc.WALK_BACK_KEY, "<Control-Shift-K>")
