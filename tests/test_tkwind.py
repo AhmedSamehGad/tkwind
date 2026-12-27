@@ -983,6 +983,31 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class SecondRootTests(unittest.TestCase):
+    """A font belongs to one interpreter, and a second window must get its own."""
+
+    def test_underline_survives_a_second_root(self):
+        from tkinter import font as tkfont
+        first = tk.Tk()
+        label = tk.Label(first, text="hi")
+        uc.apply(label, "bg-white underline text-sm")
+        first.update()
+        self.assertEqual(
+            tkfont.Font(root=first, font=label.cget("font")).actual("underline"), 1)
+        first.destroy()
+
+        second = tk.Tk()
+        try:
+            other = tk.Label(second, text="hi")
+            uc.apply(other, "bg-white underline text-sm")
+            second.update()
+            font = tkfont.Font(root=second, font=other.cget("font"))
+            self.assertEqual(font.actual("underline"), 1)
+            self.assertEqual(font.actual("size"), 10)
+        finally:
+            second.destroy()
+
+
 class StateBreakpointTests(unittest.TestCase):
     """A state class inside a breakpoint is a state, not a plain class."""
 

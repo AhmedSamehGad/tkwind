@@ -700,17 +700,22 @@ STYLE_BUILD_COUNT = 0
 _FONT_CACHE = {}
 
 
-def _decorated_font(style):
+def _decorated_font(widget, style):
     family = style.get("font_family", THEME["font_family"])
     size = style.get("font_size", THEME["font_sizes"]["base"])
     weight = style.get("font_weight", "normal")
     slant = style.get("font_slant", "roman")
     underline = 1 if style.get("underline") else 0
     overstrike = 1 if style.get("overstrike") else 0
-    key = (family, size, weight, slant, underline, overstrike)
+    # A Tk font belongs to one interpreter, so that is part of the key: a font made
+    # for a window that has since been destroyed is a name the next window does not
+    # know, and Tk then quietly falls back to the default font, underline and all.
+    key = (id(widget.tk), family, size, weight, slant, underline, overstrike)
     cached = _FONT_CACHE.get(key)
+    if cached is not None and getattr(cached, "_tk", None) is not widget.tk:
+        cached = None
     if cached is None:
-        cached = tkfont.Font(family=family, size=-int(size), weight=weight,
+        cached = tkfont.Font(root=widget, family=family, size=-int(size), weight=weight,
                              slant=slant, underline=underline, overstrike=overstrike)
         _FONT_CACHE[key] = cached
     return cached
@@ -2102,7 +2107,7 @@ def _tk_options(widget, style):
     if font:
         opts["font"] = font
     if style.get("underline") or style.get("overstrike"):
-        opts["font"] = _decorated_font(style)
+        opts["font"] = _decorated_font(widget, style)
     for key in ("padx", "pady"):
         if key in style:
             opts[key] = style[key]
@@ -2220,7 +2225,7 @@ def _apply_ttk(widget, style, reset=False):
         try:
             if getattr(widget, "_uc_font_before", None) is None:
                 widget._uc_font_before = widget.cget("font")
-            widget.configure(font=_decorated_font(style))
+            widget.configure(font=_decorated_font(widget, style))
         except tk.TclError:
             pass
     elif getattr(widget, "_uc_font_before", None) is not None:
