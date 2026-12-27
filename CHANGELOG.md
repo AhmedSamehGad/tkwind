@@ -60,6 +60,10 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   never arrived unless the keyboard happened to reach them. It now reads the whole window, the
   shape first and then every widget in full, and a widget that cannot take the keyboard, such as a
   Label, is in it like any other.
+- **Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K did nothing while Caps Lock was on.** Tk counts
+  Caps Lock as a modifier of its own, and with it on a shifted letter arrives with the Lock bit
+  set, which a plain `<Control-Shift-D>` does not match. Every letter key is now bound both with
+  and without Caps Lock, and a keypress that matches both still runs one step.
 - A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a widget that
   was both hovered and disabled lost them. Both variants carry them now.
 

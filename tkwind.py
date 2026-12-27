@@ -2734,6 +2734,10 @@ WALK_BACK_KEY = "<Control-Shift-K>"
 WALK_FORWARD_ALSO = ("<F8>",)
 WALK_BACK_ALSO = ("<Shift-F8>",)
 
+# The last keypress each window ran, so a key bound both plainly and with Caps
+# Lock held is still one step where a platform runs both patterns
+_KEYS_LAST = weakref.WeakKeyDictionary()
+
 # Widgets carrying the marker, weak so a destroyed widget leaves nothing behind
 _MARKED = weakref.WeakSet()
 
@@ -3064,13 +3068,34 @@ def _focus_window():
     return focused.winfo_toplevel() if focused is not None else root
 
 
+def _with_lock(sequence):
+    """The same key again with Caps Lock held, which Tk treats as a modifier of its own.
+
+    Caps Lock is a normal thing to have on: it is the NVDA key for anyone using a
+    screen reader that way, and with it on a shifted letter arrives with the Lock
+    bit set, which a plain <Control-Shift-D> does not match. The letter itself is
+    matched loosely by Tk, so only the Lock has to be covered.
+    """
+    body = sequence[1:-1]
+    modifiers, key = body.rsplit("-", 1)
+    return "<%s-Lock-%s>" % (modifiers, key)
+
+
 def _describe_key_bindings(root):
-    """The keys and what each one does, in the order they are put on the window."""
-    bindings = [(DESCRIBE_WINDOW_KEY, lambda event: _read_window(root))]
-    for sequence in (WALK_FORWARD_KEY,) + WALK_FORWARD_ALSO:
-        bindings.append((sequence, lambda event: _walk(root, 1)))
-    for sequence in (WALK_BACK_KEY,) + WALK_BACK_ALSO:
-        bindings.append((sequence, lambda event: _walk(root, -1)))
+    """The keys and what each one does: each letter key with Caps Lock off and on."""
+    actions = [
+        (DESCRIBE_WINDOW_KEY, lambda: _read_window(root)),
+        (WALK_FORWARD_KEY, lambda: _walk(root, 1)),
+        (WALK_BACK_KEY, lambda: _walk(root, -1)),
+    ]
+    bindings = []
+    for sequence, action in actions:
+        bindings.append((sequence, action))
+        bindings.append((_with_lock(sequence), action))
+    for sequence in WALK_FORWARD_ALSO:
+        bindings.append((sequence, lambda: _walk(root, 1)))
+    for sequence in WALK_BACK_ALSO:
+        bindings.append((sequence, lambda: _walk(root, -1)))
     return bindings
 
 
@@ -3079,8 +3104,24 @@ def _bind_describe_keys(root):
     if getattr(root, "_uc_describe_key_ids", None):
         return
     root._uc_describe_key_ids = [
-        (sequence, root.bind(sequence, action, add="+"))
+        (sequence, root.bind(
+            sequence, lambda event, action=action: _run_key(root, action, event),
+            add="+"))
         for sequence, action in _describe_key_bindings(root)]
+
+
+def _run_key(root, action, event):
+    """Run one describe key, once per keypress even where two patterns match it.
+
+    Tk numbers every event it delivers, and the number is the same for both
+    patterns of one keypress, so the second one is recognised and dropped.
+    """
+    serial = getattr(event, "serial", None)
+    last = _KEYS_LAST.get(root)
+    if serial is not None and last == serial:
+        return
+    _KEYS_LAST[root] = serial
+    action()
 
 
 def _unbind_describe_keys(root):
