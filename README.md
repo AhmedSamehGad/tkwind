@@ -389,10 +389,10 @@ from the top is the one place it can pick up from.
 A bare letter is never bound: a plain J would be typed into an Entry and lost before the
 application could see it, and the walk would swallow the key from anyone typing.
 
-Caps Lock being on is normal for anyone using it as the NVDA key, and Tk counts it as a modifier of
-its own: a shifted letter then arrives with the Lock bit set, which a plain `Control-Shift-D` does
-not match. Each letter key is bound twice, once plainly and once with Caps Lock, so the case can
-never matter.
+Caps Lock being on is normal for anyone using it as the NVDA key. The keys are not matched by Tk at
+all: one handler on the window reads each keypress, lowercases the key it was and looks at the
+Control and Shift bits. Caps Lock is not one of the bits it looks at, so neither Caps Lock nor the
+case the keyboard happens to report can break it.
 
 Ctrl+Tab would have been the obvious key for the walk, but ttk's own Notebook already cycles its
 tabs with it. Tk, ttk and Windows leave Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K alone, and

@@ -2726,13 +2726,25 @@ DETAIL_BRIDGE = "Now the details, one widget at a time."
 # own Notebook, which cycles its tabs with it, and a bare letter is never bound
 # because it would be typed into an Entry and lost. NVDA only takes a key while
 # its own modifier is held, so these reach the application.
-DESCRIBE_WINDOW_KEY = "<Control-Shift-D>"
-WALK_FORWARD_KEY = "<Control-Shift-J>"
-WALK_BACK_KEY = "<Control-Shift-K>"
+DESCRIBE_WINDOW_KEY = "Ctrl+Shift+D"
+WALK_FORWARD_KEY = "Ctrl+Shift+J"
+WALK_BACK_KEY = "Ctrl+Shift+K"
 
 # The function keys keep working as a second way to walk, for anyone used to them
-WALK_FORWARD_ALSO = ("<F8>",)
-WALK_BACK_ALSO = ("<Shift-F8>",)
+WALK_FORWARD_ALSO = ("F8",)
+WALK_BACK_ALSO = ("Shift+F8",)
+
+# The modifier bits of a Tk key event. Caps Lock is a bit of its own and is
+# deliberately not looked at: it is the NVDA key for anyone using a screen reader
+# that way, so it is on all the time.
+SHIFT_STATE = 0x0001
+CONTROL_STATE = 0x0004
+ALT_STATE = 0x0008
+
+# Which letter does what. The key is the lowercased keysym, because the keyboard
+# reports a shifted letter in whichever case it likes: with Caps Lock on it is
+# the lower one, and on this machine it is the upper one.
+DESCRIBE_LETTERS = {"d": "window", "j": "forward", "k": "back"}
 
 # The last keypress each window ran, so a key bound both plainly and with Caps
 # Lock held is still one step where a platform runs both patterns
@@ -3068,70 +3080,61 @@ def _focus_window():
     return focused.winfo_toplevel() if focused is not None else root
 
 
-def _with_lock(sequence):
-    """The same key again with Caps Lock held, which Tk treats as a modifier of its own.
-
-    Caps Lock is a normal thing to have on: it is the NVDA key for anyone using a
-    screen reader that way, and with it on a shifted letter arrives with the Lock
-    bit set, which a plain <Control-Shift-D> does not match. The letter itself is
-    matched loosely by Tk, so only the Lock has to be covered.
-    """
-    body = sequence[1:-1]
-    modifiers, key = body.rsplit("-", 1)
-    return "<%s-Lock-%s>" % (modifiers, key)
-
-
-def _describe_key_bindings(root):
-    """The keys and what each one does: each letter key with Caps Lock off and on."""
-    actions = [
-        (DESCRIBE_WINDOW_KEY, lambda: _read_window(root)),
-        (WALK_FORWARD_KEY, lambda: _walk(root, 1)),
-        (WALK_BACK_KEY, lambda: _walk(root, -1)),
-    ]
-    bindings = []
-    for sequence, action in actions:
-        bindings.append((sequence, action))
-        bindings.append((_with_lock(sequence), action))
-    for sequence in WALK_FORWARD_ALSO:
-        bindings.append((sequence, lambda: _walk(root, 1)))
-    for sequence in WALK_BACK_ALSO:
-        bindings.append((sequence, lambda: _walk(root, -1)))
-    return bindings
-
-
 def _bind_describe_keys(root):
-    """Put the keys on a window: the whole window, and the walk through it."""
-    if getattr(root, "_uc_describe_key_ids", None):
+    """Put one keypress handler on a window, for the window key and the walk."""
+    if getattr(root, "_uc_describe_key_id", None):
         return
-    root._uc_describe_key_ids = [
-        (sequence, root.bind(
-            sequence, lambda event, action=action: _run_key(root, action, event),
-            add="+"))
-        for sequence, action in _describe_key_bindings(root)]
-
-
-def _run_key(root, action, event):
-    """Run one describe key, once per keypress even where two patterns match it.
-
-    Tk numbers every event it delivers, and the number is the same for both
-    patterns of one keypress, so the second one is recognised and dropped.
-    """
-    serial = getattr(event, "serial", None)
-    last = _KEYS_LAST.get(root)
-    if serial is not None and last == serial:
-        return
-    _KEYS_LAST[root] = serial
-    action()
+    root._uc_describe_key_id = root.bind(
+        "<KeyPress>", lambda event: _on_describe_key(root, event), add="+")
 
 
 def _unbind_describe_keys(root):
-    for sequence, funcid in getattr(root, "_uc_describe_key_ids", None) or ():
+    funcid = getattr(root, "_uc_describe_key_id", None)
+    if funcid:
         try:
-            root.unbind(sequence, funcid)
+            root.unbind("<KeyPress>", funcid)
         except tk.TclError:
             pass
-    root._uc_describe_key_ids = None
+    root._uc_describe_key_id = None
     _WALK.pop(root, None)
+
+
+def _on_describe_key(root, event):
+    """Read a keypress in code: which key it was, and which modifiers came with it.
+
+    Nothing is left to Tk's own pattern matching. It treats Caps Lock as a
+    modifier of its own and the keyboard reports a shifted letter in whichever
+    case it likes, so the same physical keypress can fail to match the same
+    pattern on another machine. Here the keysym is lowercased and the two bits
+    that matter are looked at, and Caps Lock is not one of them.
+    """
+    keysym = (event.keysym or "").lower()
+    state = event.state
+    if keysym == "f8":
+        _run_key(root, "back" if state & SHIFT_STATE else "forward", event)
+        return
+    if not (state & CONTROL_STATE and state & SHIFT_STATE):
+        return
+    if state & ALT_STATE:
+        # AltGr arrives as Control and Alt together, and it is not this
+        return
+    action = DESCRIBE_LETTERS.get(keysym)
+    if action is not None:
+        _run_key(root, action, event)
+
+
+def _run_key(root, action, event):
+    """Run one describe action, once for each keypress that asks for it."""
+    serial = getattr(event, "serial", None)
+    if serial is not None and _KEYS_LAST.get(root) == serial:
+        return
+    _KEYS_LAST[root] = serial
+    if action == "window":
+        _read_window(root)
+    elif action == "forward":
+        _walk(root, 1)
+    else:
+        _walk(root, -1)
 
 
 def _read_window(root):
