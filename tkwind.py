@@ -2716,13 +2716,19 @@ def describe_classes(classes, lines=False):
 # How long the window is left to settle before it is read out on opening
 OPENING_DELAY_MS = 600
 
-# The whole window, and the walk through it one widget at a time. Ctrl+Tab is
-# taken by ttk's own Notebook, which cycles its tabs with it, so the walk uses
-# F8, which Tk binds to nothing at all. NVDA only takes a key while its own
-# modifier is held, so plain F8 reaches the application.
+# The whole window, and the walk through it one widget at a time. The walk sits
+# on J and K: they are next to each other on the home row, J carries the physical
+# bump, and both are under the hand without looking. Ctrl+Tab is taken by ttk's
+# own Notebook, which cycles its tabs with it, and a bare letter is never bound
+# because it would be typed into an Entry and lost. NVDA only takes a key while
+# its own modifier is held, so these reach the application.
 DESCRIBE_WINDOW_KEY = "<Control-Shift-D>"
-WALK_FORWARD_KEY = "<F8>"
-WALK_BACK_KEY = "<Shift-F8>"
+WALK_FORWARD_KEY = "<Control-Shift-J>"
+WALK_BACK_KEY = "<Control-Shift-K>"
+
+# The function keys keep working as a second way to walk, for anyone used to them
+WALK_FORWARD_ALSO = ("<F8>",)
+WALK_BACK_ALSO = ("<Shift-F8>",)
 
 # Widgets carrying the marker, weak so a destroyed widget leaves nothing behind
 _MARKED = weakref.WeakSet()
@@ -2991,21 +2997,27 @@ def _focus_window():
     return focused.winfo_toplevel() if focused is not None else root
 
 
+def _describe_key_bindings(root):
+    """The keys and what each one does, in the order they are put on the window."""
+    bindings = [(DESCRIBE_WINDOW_KEY, lambda event: _read_window(root))]
+    for sequence in (WALK_FORWARD_KEY,) + WALK_FORWARD_ALSO:
+        bindings.append((sequence, lambda event: _walk(root, 1)))
+    for sequence in (WALK_BACK_KEY,) + WALK_BACK_ALSO:
+        bindings.append((sequence, lambda event: _walk(root, -1)))
+    return bindings
+
+
 def _bind_describe_keys(root):
-    """Put the two keys on a window: the whole window, and the walk through it."""
+    """Put the keys on a window: the whole window, and the walk through it."""
     if getattr(root, "_uc_describe_key_ids", None):
         return
-    root._uc_describe_key_ids = (
-        root.bind(DESCRIBE_WINDOW_KEY, lambda event: _read_window(root), add="+"),
-        root.bind(WALK_FORWARD_KEY, lambda event: _walk(root, 1), add="+"),
-        root.bind(WALK_BACK_KEY, lambda event: _walk(root, -1), add="+"),
-    )
+    root._uc_describe_key_ids = [
+        (sequence, root.bind(sequence, action, add="+"))
+        for sequence, action in _describe_key_bindings(root)]
 
 
 def _unbind_describe_keys(root):
-    ids = getattr(root, "_uc_describe_key_ids", None) or ()
-    for sequence, funcid in zip((DESCRIBE_WINDOW_KEY, WALK_FORWARD_KEY, WALK_BACK_KEY),
-                                ids):
+    for sequence, funcid in getattr(root, "_uc_describe_key_ids", None) or ():
         try:
             root.unbind(sequence, funcid)
         except tk.TclError:

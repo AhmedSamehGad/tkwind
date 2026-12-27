@@ -29,12 +29,14 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   before, and nothing else changes.
 - **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
   by default wherever a voice can be reached.
-- **Two keys** on every window that has a marked widget: **Ctrl+Shift+D** describes the whole
-  window, and **F8** / **Shift+F8** walk it one widget at a time, reading each as it lands on it,
-  including widgets that cannot take the keyboard. The walk never moves the real focus, keeps its
-  list while it is used, and starts again from the top after the window has been described.
-  Ctrl+Tab was the obvious choice for the walk and was left alone because ttk's Notebook cycles
-  its tabs with it.
+- **Three keys** on every window that has a marked widget: **Ctrl+Shift+D** describes the whole
+  window, and **Ctrl+Shift+J** / **Ctrl+Shift+K** walk it one widget at a time, forwards and back,
+  reading each as it lands on it, including widgets that cannot take the keyboard. The walk never
+  moves the real focus, keeps its list while it is used, and starts again from the top after the
+  window has been described. J and K are under the hand on the home row; F8 and Shift+F8 walk it
+  the same way for anyone used to them. A bare letter is never bound, since it would be typed into
+  an Entry and lost. Ctrl+Tab was the obvious choice for the walk and was left alone because
+  ttk's Notebook cycles its tabs with it.
 - **`stop_describe()`** takes the marker off every widget that carried it, unbinds the keys and
   stops the reading, so the application behaves as if the class had never been there.
   `undescribe()` is an alias.

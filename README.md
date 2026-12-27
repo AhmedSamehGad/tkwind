@@ -348,20 +348,26 @@ voice can be reached.
 
 ### The whole window, and the walk through it
 
-Two keys work on any window that has a marked widget in it:
+Three keys work on any window that has a marked widget in it:
 
 - **Ctrl+Shift+D** describes the whole window: the window itself with its title and size, then
   every widget inside it in layout order, each with what it is, the text it shows, its own size,
   how much of the window's width and height it takes, and where it sits.
-- **F8** and **Shift+F8** walk the window one widget at a time, forwards and back, reading each
-  one as it lands on it. The walk covers every widget, including the ones that cannot take the
-  keyboard: a Label never gets focus, so Tab alone would never reach it. It never moves the real
-  keyboard focus, the list is fixed when the walk starts so pressing F8 again goes on through the
-  same widgets, and it starts again from the top once the window has been described.
+- **Ctrl+Shift+J** and **Ctrl+Shift+K** walk the window one widget at a time, forwards and back,
+  reading each one as it lands on it. J and K sit next to each other on the home row and J carries
+  the physical bump, so they are found without looking and without leaving the keyboard. The walk
+  covers every widget, including the ones that cannot take the keyboard: a Label never gets focus,
+  so Tab alone would never reach it. It never moves the real keyboard focus, the list is fixed
+  when the walk starts so pressing the key again goes on through the same widgets, and it starts
+  again from the top once the window has been described.
+- **F8** and **Shift+F8** walk it the same way, for anyone used to them.
+
+A bare letter is never bound: a plain J would be typed into an Entry and lost before the
+application could see it, and the walk would swallow the key from anyone typing.
 
 Ctrl+Tab would have been the obvious key for the walk, but ttk's own Notebook already cycles its
-tabs with it, so the walk uses F8, which Tk binds to nothing at all. NVDA only takes a key while
-its own modifier is held down, so plain F8 reaches the application.
+tabs with it. Tk, ttk and Windows leave Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K alone, and
+NVDA only takes a key while its own modifier is held down, so these reach the application.
 
 The same picture is a call, for anything that wants it in code:
 
