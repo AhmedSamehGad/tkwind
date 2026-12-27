@@ -1242,6 +1242,15 @@ class TtkWidgetTests(unittest.TestCase):
         ROOT.update()
         self.assertEqual(scale.cget("style").count("UC"), 1)
 
+    def test_a_dropped_cursor_class_is_cleared(self):
+        button = ttk.Button(self.page, text="go")
+        uc.apply(button, "bg-blue-600 cursor-pointer")
+        ROOT.update()
+        self.assertEqual(str(button.cget("cursor")), "hand2")
+        uc.apply(button, "")
+        ROOT.update()
+        self.assertEqual(str(button.cget("cursor")), "")
+
     def test_a_widget_keeps_its_own_style_in_front(self):
         button = ttk.Button(self.page, text="go")
         ttk.Style(button).configure("Custom.TButton", background="#123456")

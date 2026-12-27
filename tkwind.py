@@ -2189,10 +2189,19 @@ def _apply_ttk(widget, style, reset=False):
     base_name = _ttk_style(widget, style)
     widget.configure(style=base_name)
     if style.get("cursor"):
+        if getattr(widget, "_uc_cursor_before", None) is None:
+            widget._uc_cursor_before = widget.cget("cursor")
         try:
             widget.configure(cursor=style["cursor"])
         except tk.TclError:
             pass
+    elif getattr(widget, "_uc_cursor_before", None) is not None:
+        # the class is gone, so put the widget's own cursor back
+        try:
+            widget.configure(cursor=widget._uc_cursor_before)
+        except tk.TclError:
+            pass
+        widget._uc_cursor_before = None
     if style.get("underline") or style.get("overstrike"):
         # Not every ttk widget has a font option, so this is best effort
         try:
