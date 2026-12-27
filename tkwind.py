@@ -22,7 +22,7 @@ from tkinter import ttk
 from tkinter import font as tkfont
 
 # Keep in step with pyproject.toml when the version changes
-__version__ = "0.1.3"
+__version__ = "0.1.5"
 
 # Theme: Tailwind v3.4 defaults, all values in pixels (1rem = 16px)
 THEME = {
@@ -297,6 +297,14 @@ _STATES = ("hover", "disabled")
 _PADDING = (("px-", "x"), ("py-", "y"), ("pt-", "y"), ("pb-", "y"),
             ("pl-", "x"), ("pr-", "x"), ("p-", "both"))
 
+# A margin is padx/pady on the geometry manager's call, so each side keeps its own
+# key and a later class can override one side without clearing the others.
+_MARGIN = (("mx-", ("ml", "mr")), ("my-", ("mt", "mb")), ("mt-", ("mt",)),
+           ("mr-", ("mr",)), ("mb-", ("mb",)), ("ml-", ("ml",)),
+           ("m-", ("mt", "mr", "mb", "ml")))
+
+_SPACE = (("space-x-", "space_x"), ("space-y-", "space_y"))
+
 _EXACT = {"border": {"border_width": 1}}
 
 # Tailwind cursor names, mapped to Tk cursor names
@@ -356,6 +364,14 @@ def _utility(name):
     if "[" in name and name.endswith("]"):
         prefix, _, value = name.partition("[")
         return _arbitrary(prefix.rstrip("-"), value[:-1].strip())
+
+    rule = _margin_rule(name)
+    if rule is not None:
+        return rule
+
+    rule = _space_rule(name)
+    if rule is not None:
+        return rule
 
     if name.startswith("font-"):
         return _font_rule(name[5:])
@@ -422,7 +438,12 @@ def _utility(name):
         return {"flex": True, "wrap": True}
 
     if name.startswith("gap-"):
-        value = _spacing(name[4:])
+        rest = name[4:]
+        for prefix, key in (("x-", "gap_x"), ("y-", "gap_y")):
+            if rest.startswith(prefix):
+                value = _spacing(rest[len(prefix):])
+                return {key: value} if value is not None else None
+        value = _spacing(rest)
         return {"gap": value} if value is not None else None
 
     if name in ("items-start", "items-center", "items-end", "items-stretch"):
@@ -474,6 +495,27 @@ def _utility(name):
     return None
 
 
+# Margin sides: m-4 sets all four, mt-2 sets one, auto means "centre on this axis"
+def _margin_rule(name):
+    for prefix, keys in _MARGIN:
+        if not name.startswith(prefix):
+            continue
+        rest = name[len(prefix):]
+        if rest == "auto":
+            return {key: "auto" for key in keys}
+        value = _spacing(rest)
+        return {key: value for key in keys} if value is not None else None
+    return None
+
+
+def _space_rule(name):
+    for prefix, key in _SPACE:
+        if name.startswith(prefix):
+            value = _spacing(name[len(prefix):])
+            return {key: value} if value is not None else None
+    return None
+
+
 # Font weights, collapsed onto the two weights Tk can draw
 def _font_rule(rest):
     if rest == "italic":
@@ -508,6 +550,20 @@ def _arbitrary(prefix, value):
     if prefix == "gap":
         number = _number(value)
         return {"gap": number} if number is not None else None
+    for name, key in (("gap-x", "gap_x"), ("gap-y", "gap_y")):
+        if prefix == name:
+            number = _number(value)
+            return {key: number} if number is not None else None
+    for name, keys in _MARGIN:
+        if prefix == name.rstrip("-"):
+            if value.strip().lower() == "auto":
+                return {key: "auto" for key in keys}
+            number = _number(value)
+            return {key: number for key in keys} if number is not None else None
+    for name, key in _SPACE:
+        if prefix == name.rstrip("-"):
+            number = _number(value)
+            return {key: number} if number is not None else None
     for name, axis in _PADDING:
         if prefix == name.rstrip("-"):
             number = _number(value)
@@ -628,8 +684,11 @@ def _decorated_font(style):
 def _flex_config(style):
     if not style.get("flex"):
         return None
+    gap = style.get("gap", 0)
     return {"dir": style.get("flex_dir", "row"),
-            "gap": style.get("gap", 0),
+            "gap": gap,
+            "gap_x": style.get("gap_x", gap),
+            "gap_y": style.get("gap_y", gap),
             "items": style.get("items"),
             "justify": style.get("justify", "start"),
             "bg": style.get("bg"),
@@ -666,6 +725,276 @@ def _apply_full(widget, style):
         widget.pack(fill="x")
     elif style.get("h_full"):
         widget.pack(fill="y")
+
+
+# Margins, space-* and gap outside flex
+#
+# None of these is the widget's own padding. Tk's padding sits inside the widget and
+# never separates it from its neighbours, so m-* has to become padx/pady on the
+# geometry manager's call instead, which is the one place pack and grid both read.
+# tkwind keeps the widget's own pack and grid methods and wraps them once, so the
+# same class string works on a widget you pack yourself and on one the flex layout
+# packs for it.
+
+_SIDES = ("top", "right", "bottom", "left")
+_SIDE_KEYS = (("top", "mt"), ("right", "mr"), ("bottom", "mb"), ("left", "ml"))
+
+
+def _margins(style):
+    """Each side's margin: pixels, "auto", or None when the side is unset."""
+    return {side: style.get(key) for side, key in _SIDE_KEYS}
+
+
+def _pad_pair(value):
+    """One Tk pad option as a (first, second) pair: an int, a list, or nothing."""
+    if value is None:
+        return (0, 0)
+    if isinstance(value, (tuple, list)):
+        first = int(value[0]) if value else 0
+        return (first, int(value[1])) if len(value) > 1 else (first, first)
+    try:
+        return (int(value), int(value))
+    except (TypeError, ValueError):
+        return (0, 0)
+
+
+def _geo_info(widget, manager):
+    try:
+        return getattr(widget, manager + "_info")()
+    except tk.TclError:
+        return {}
+
+
+def _bind_geometry(widget):
+    """Send this widget's pack() and grid() through the margin rules, once."""
+    if getattr(widget, "_uc_geometry_bound", False):
+        return
+    widget._uc_geometry_bound = True
+    originals = {}
+    for name in ("pack", "pack_configure", "grid", "grid_configure"):
+        # a Tk root has neither, and a widget in a canvas window has no pack
+        original = getattr(widget, name, None)
+        if original is None:
+            continue
+        originals[name] = original
+        setattr(widget, name, _geometry_wrapper(widget, name, original))
+    widget._uc_geometry = originals
+
+
+def _geometry_wrapper(widget, name, original):
+    manager = "grid" if name.startswith("grid") else "pack"
+
+    def call(*args, **kwargs):
+        pads = _apply_geometry(widget, manager, kwargs)
+        widget.__dict__.setdefault("_uc_geo_applied", {})[manager] = pads
+        return original(*args, **kwargs)
+
+    call.__name__ = name
+    call.__doc__ = original.__doc__
+    return call
+
+
+def _remember_base(widget, manager, kwargs):
+    """What the caller asked the geometry manager for, kept for the next rebuild.
+
+    A margin is added to this, never instead of it: your own padx and anchor stay
+    yours, and a class that stops applying can put them back.
+    """
+    store = getattr(widget, "_uc_geo_base", None)
+    if store is None:
+        store = widget._uc_geo_base = {}
+    base = store.get(manager)
+    if base is None:
+        current = _geo_info(widget, manager)
+        base = (_pad_pair(current.get("padx")), _pad_pair(current.get("pady")),
+                current.get("anchor"))
+    if "padx" in kwargs or "pady" in kwargs or "anchor" in kwargs:
+        base = (_pad_pair(kwargs["padx"]) if "padx" in kwargs else base[0],
+                _pad_pair(kwargs["pady"]) if "pady" in kwargs else base[1],
+                kwargs.get("anchor", base[2]))
+    store[manager] = base
+    return base
+
+
+def _spacing_pads(widget, manager, side, kwargs):
+    """What the widget's margin and its container's spacing add on each side."""
+    pads = dict.fromkeys(_SIDES, 0)
+    style = getattr(widget, "_uc_resolved", None) or {}
+    for name, value in _margins(style).items():
+        if isinstance(value, int):
+            pads[name] += value
+    parent = getattr(widget, "master", None)
+    if parent is None:
+        return pads
+    gap = getattr(parent, "_uc_gap", None) or {}
+    space = getattr(parent, "_uc_space", None) or {}
+    first = _is_first_child(widget, manager, parent)
+    if manager == "grid":
+        info = _geo_info(widget, "grid")
+        row = _as_int(kwargs.get("row", info.get("row")))
+        column = _as_int(kwargs.get("column", info.get("column")))
+        if column:
+            pads["left"] += _gap_value(gap, "x")
+        if row:
+            pads["top"] += _gap_value(gap, "y")
+    elif not first:
+        # A plain pack stacks along the side it was given, and that is the axis a
+        # bare gap-* has to space
+        axis = "y" if (side or "top") in ("top", "bottom") else "x"
+        pads["left" if axis == "x" else "top"] += _gap_value(gap, axis)
+    if not first:
+        pads["left"] += _as_int(space.get("x"))
+        pads["top"] += _as_int(space.get("y"))
+    return pads
+
+
+def _gap_value(gap, axis):
+    value = gap.get(axis)
+    if value is None:
+        value = gap.get("both")
+    return _as_int(value)
+
+
+def _as_int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_first_child(widget, manager, parent):
+    """True for the child that opens the layout, which gets no leading space."""
+    flex = getattr(parent, "_tkwind_flex", None)
+    if flex is not None and manager == "pack":
+        index = getattr(widget, "_uc_flex_index", None)
+        if index is not None:
+            return index == 0
+    for child in parent.winfo_children():
+        if child is widget:
+            return True
+        if getattr(child, "_uc_spacer", False) or _is_overlay(child):
+            continue
+        if child.winfo_manager() == manager:
+            return False
+    return True
+
+
+def _auto_anchor(widget, manager, side):
+    """The pack anchor that mx-auto and my-auto stand for."""
+    if manager != "pack":
+        # grid centres in its cell by itself, so an auto margin only means "no pad"
+        return None
+    margin = _margins(getattr(widget, "_uc_resolved", None) or {})
+    horizontal = margin["left"] == "auto" and margin["right"] == "auto"
+    vertical = margin["top"] == "auto" and margin["bottom"] == "auto"
+    if horizontal and vertical:
+        return "center"
+    if horizontal:
+        return "s" if side == "bottom" else "n"
+    if vertical:
+        return "e" if side == "right" else "w"
+    return None
+
+
+def _apply_geometry(widget, manager, kwargs):
+    """Add the margin and the container's spacing to one pack or grid call."""
+    base = _remember_base(widget, manager, kwargs)
+    side = kwargs.get("side") or _geo_info(widget, manager).get("side")
+    pads = _spacing_pads(widget, manager, side, kwargs)
+    padx = (base[0][0] + pads["left"], base[0][1] + pads["right"])
+    pady = (base[1][0] + pads["top"], base[1][1] + pads["bottom"])
+    if padx != base[0]:
+        kwargs["padx"] = padx
+    if pady != base[1]:
+        kwargs["pady"] = pady
+    anchor = _auto_anchor(widget, manager, side)
+    if anchor:
+        kwargs["anchor"] = anchor
+    elif base[2] is not None:
+        kwargs["anchor"] = base[2]
+    return (padx, pady, kwargs.get("anchor"))
+
+
+def _refresh_geometry(widget):
+    """Re-apply the pads this widget's margin and its container's spacing ask for."""
+    manager = widget.winfo_manager()
+    originals = getattr(widget, "_uc_geometry", None)
+    if manager not in ("pack", "grid") or not originals:
+        return
+    base = _remember_base(widget, manager, {})
+    kwargs = {"padx": base[0], "pady": base[1]}
+    if base[2] is not None:
+        kwargs["anchor"] = base[2]
+    pads = _apply_geometry(widget, manager, kwargs)
+    applied = getattr(widget, "_uc_geo_applied", None)
+    if applied is None:
+        applied = widget._uc_geo_applied = {}
+    if applied.get(manager) == pads:
+        return
+    applied[manager] = pads
+    try:
+        originals[manager + "_configure"](**kwargs)
+    except tk.TclError:
+        pass
+
+
+def _apply_spacing(widget, style):
+    """Record the space this container puts between its children, then apply it."""
+    space = {}
+    for axis in ("x", "y"):
+        value = style.get("space_" + axis)
+        if value is not None:
+            space[axis] = int(value)
+    widget._uc_space = space or None
+    if style.get("flex"):
+        # the flex layout applies gap itself, per direction and per line
+        widget._uc_gap = None
+    else:
+        gap = {"x": style.get("gap_x"), "y": style.get("gap_y"),
+               "both": style.get("gap")}
+        widget._uc_gap = gap if any(v is not None for v in gap.values()) else None
+    has = bool(widget._uc_space or widget._uc_gap)
+    if has:
+        _bind_spacing(widget)
+    if has or getattr(widget, "_uc_spacing", False):
+        _sync_spacing(widget)
+    widget._uc_spacing = has
+    _refresh_geometry(widget)
+
+
+def _bind_spacing(container):
+    """Catch children that are packed after the container was styled."""
+    if getattr(container, "_uc_spacing_bound", False):
+        return
+    container._uc_spacing_bound = True
+    container.bind("<Configure>",
+                   lambda event: _on_spacing_configure(container, event), add="+")
+
+
+def _on_spacing_configure(container, event):
+    if event.widget is not container:
+        return
+    if getattr(container, "_uc_spacing_after", None):
+        return
+    container._uc_spacing_after = container.after_idle(
+        lambda: _on_spacing_settled(container))
+
+
+def _on_spacing_settled(container):
+    container._uc_spacing_after = None
+    try:
+        _sync_spacing(container)
+    except tk.TclError:
+        pass
+
+
+def _sync_spacing(container):
+    """Give every child the pads the container's spacing now asks for."""
+    for child in container.winfo_children():
+        if getattr(child, "_uc_spacer", False) or _is_overlay(child):
+            continue
+        _bind_geometry(child)
+        _refresh_geometry(child)
 
 
 # Wrapping is row-only: a column would wrap into columns, and the height of the
@@ -758,33 +1087,46 @@ def _wrap_layout(container, config, width=None):
     inset_x = padx + border
     inset_y = pady + border
     width = max(width - 2 * inset_x, 1)
-    gap = config.get("gap", 0)
+    gap_x = config.get("gap_x", config.get("gap", 0))
+    gap_y = config.get("gap_y", config.get("gap", 0))
+    space = getattr(container, "_uc_space", None) or {}
+    # space-x is the space between items, and in a row the only place space-y can go
+    # without staggering the items is between the lines
+    space_x = _as_int(space.get("x"))
+    space_y = _as_int(space.get("y"))
     lines, line, used = [], [], 0
-    for child in children:
+    for position, child in enumerate(children):
+        margin = _margins(getattr(child, "_uc_resolved", None) or {})
+        pads = tuple(value if isinstance(value, int) else 0
+                     for value in (margin["top"], margin["right"],
+                                   margin["bottom"], margin["left"]))
+        if position:
+            pads = (pads[0], pads[1], pads[2], pads[3] + space_x)
         child_width = child.winfo_reqwidth()
-        if line and used + child_width > width:
+        if line and used + pads[3] + child_width > width:
             lines.append(line)
             line, used = [], 0
-        line.append((child, child_width, child.winfo_reqheight()))
-        used += child_width + gap
+        line.append((child, child_width, child.winfo_reqheight(), pads))
+        used += pads[3] + child_width + pads[1] + gap_x
     if line:
         lines.append(line)
     items = config.get("items")
     y = 0
     for line in lines:
-        line_height = max(height for _child, _width, height in line)
+        line_height = max(height + pads[0] + pads[2]
+                          for _child, _width, height, pads in line)
         x = 0
-        for child, child_width, child_height in line:
-            offset = 0
+        for child, child_width, child_height, pads in line:
+            offset = pads[0]
             if items == "center":
-                offset = (line_height - child_height) // 2
+                offset = pads[0] + (line_height - pads[0] - pads[2] - child_height) // 2
             elif items == "end":
-                offset = line_height - child_height
-            child.place(x=inset_x + x, y=inset_y + y + offset)
-            x += child_width + gap
-        y += line_height + gap
+                offset = line_height - pads[2] - child_height
+            child.place(x=inset_x + x + pads[3], y=inset_y + y + offset)
+            x += pads[3] + child_width + pads[1] + gap_x
+        y += line_height + gap_y + space_y
     # Lines, plus the gaps between them, plus the container's own padding and border
-    total = y - gap + 2 * inset_y
+    total = y - gap_y - space_y + 2 * inset_y
     config["last_width"] = width
     if config.get("last_height") != total and "height" in container.keys():
         config["last_height"] = total
@@ -804,7 +1146,7 @@ def _apply_flex(widget, style):
             if config["wrap"]:
                 _start_wrap(widget, config)
         else:
-            keys = ("dir", "gap", "items", "justify", "bg", "wrap")
+            keys = ("dir", "gap", "gap_x", "gap_y", "items", "justify", "bg", "wrap")
             changed = any(config.get(k) != fresh.get(k) for k in keys)
             for key in keys:
                 config[key] = fresh[key]
@@ -871,19 +1213,19 @@ def _pack_into_flex(widget, parent, style, update=False):
         opts["fill"] = "x"
     elif style.get("h_full"):
         opts["fill"] = "y"
-    gap = parent.get("gap", 0)
+    gap = parent.get("gap_x" if side == "left" else "gap_y", 0)
     pad = gap if index > 0 else 0
     if pad:
         if side == "left":
             opts["padx"] = (pad, 0)
         else:
             opts["pady"] = (pad, 0)
+    widget._uc_flex_index = index
     if update:
         widget.pack_configure(**opts)
         return
     widget.pack(**opts)
     widget._uc_flex_packed = True
-    widget._uc_flex_index = index
     widget._uc_order = style.get("order")
     parent["count"] = index + 1
     # A centred row needs a closing spacer that stays last as children arrive
@@ -1542,6 +1884,7 @@ def _apply_round(widget, style):
 
 def _apply_style(widget, style, reset=False):
     widget._uc_pad_base = style
+    _bind_geometry(widget)
     style = _pad_for_round(widget, style)
     if isinstance(widget, ttk.Widget):
         _apply_ttk(widget, style, reset)
@@ -1551,6 +1894,7 @@ def _apply_style(widget, style, reset=False):
     if style.get("truncate"):
         _bind_truncate(widget)
     _apply_flex(widget, style)
+    _apply_spacing(widget, style)
     _apply_round(widget, style)
 
 

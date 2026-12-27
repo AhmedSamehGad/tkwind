@@ -45,8 +45,8 @@ root.title("tkwind")
 uc.apply(root, "bg-slate-100")
 
 card = tk.Frame(root)
-uc.apply(card, "bg-white p-6 border border-slate-200")
-card.pack(fill="x", padx=24, pady=24)
+uc.apply(card, "bg-white p-6 m-6 border border-slate-200")
+card.pack(fill="x")
 
 title = tk.Label(card, text="Monthly report", anchor="w")
 uc.apply(title, "bg-white fg-slate-900 text-xl font-bold pb-2")
@@ -93,9 +93,46 @@ uc.apply(badge, "bg-rose-500 fg-white")
 `fg-slate-700`. Sizes run `text-xs` 12px through `text-9xl` 128px, and `text-left`,
 `text-center` and `text-right` align the widget's own content.
 
-**Spacing** - `p-*`, `px-*`, `py-*`, `pt-*`, `pb-*`, `pl-*`, `pr-*` and `gap-*` use
-Tailwind's full spacing scale, including the fractional steps and `px` for one pixel:
+**Spacing** - `p-*`, `px-*`, `py-*`, `pt-*`, `pb-*`, `pl-*`, `pr-*`, `m-*`, `mx-*`, `my-*`,
+`mt-*`, `mr-*`, `mb-*`, `ml-*`, `space-x-*`, `space-y-*`, `gap-*`, `gap-x-*` and `gap-y-*`
+use Tailwind's full spacing scale, including the fractional steps and `px` for one pixel:
 `0.5`, `1.5`, `2.5`, `3.5`, then 1 through 96.
+
+Padding is the widget's own inside space and margin is the space around it, and they reach
+Tk by different roads. `p-*` becomes the widget's padding option. `m-*` becomes `padx` and
+`pady` on your own `pack()` or `grid()` call, because that is the only place Tk spaces a
+widget from its neighbours:
+
+```python
+uc.apply(card, "bg-white p-6 m-6")
+card.pack(fill="x")            # 24px inside the card, 24px around it
+```
+
+You do not write the numbers in the geometry call, and your own `padx` still works: a margin
+adds to whatever you pass. `mx-auto` and `my-auto` centre the widget on that axis instead of
+padding it, which for `pack` is the anchor.
+
+`space-x-*` and `space-y-*` go on the container and space its children from each other, and
+`gap-*` does the same thing outside a flex container:
+
+```python
+uc.apply(column, "gap-3")
+for name in ("One", "Two", "Three"):
+    label = tk.Label(column, text=name)
+    uc.apply(label, "bg-white")
+    label.pack()
+```
+
+- A bare `gap-*` spaces along the direction the children are stacked: down for
+  `pack(side="top")`, across for `pack(side="left")`. `gap-x-*` and `gap-y-*` name the axis.
+- In a `grid`, `gap-*` lands between rows and between columns, and adds nothing to the first
+  row or the first column.
+- Inside a flex container `gap-*` is the layout's own spacing, and `gap-x-*` / `gap-y-*` pick
+  one axis of it.
+- Children added after the class still get the space, and a child's own margin adds to it.
+  New children are picked up when the container resizes, so a fixed-size container (a Frame
+  with `pack_propagate(False)`) wants its children styled, or added before the class goes
+  on.
 
 **Fonts** - `font-thin` through `font-black` are all accepted, but Tk draws only normal and
 bold, so everything below `font-semibold` renders normal and everything from `font-semibold`
@@ -235,7 +272,8 @@ for text in ("One", "Two", "Three"):
 ```
 
 - `flex` marks a container, `flex-row` and `flex-col` pick the direction.
-- `gap-*` is the space between children, on the same scale as padding.
+- `gap-*` is the space between children, on the same scale as padding, and
+  `gap-x-*` / `gap-y-*` pick one axis of it.
 - `items-start`, `items-center`, `items-end` and `items-stretch` align children on the cross
   axis; `justify-start`, `justify-center`, `justify-end` and `justify-between` distribute
   them on the main axis, using spacer frames because `pack` cannot distribute free space.
@@ -272,8 +310,10 @@ Tk has no way to express them:
 - `min-w-*`, `max-w-*`, `min-h-*`, `max-h-*`, `w-screen`, `h-screen` - a geometry manager
   gives a widget either the size it asked for or all the space available, with nothing in
   between to clamp.
-- `space-*`, `divide-*`, `border-t`/`border-b`/`border-l`/`border-r` - Tk borders are drawn
-  on all four sides or not at all.
+- `divide-*`, `border-t`/`border-b`/`border-l`/`border-r` - Tk borders are drawn on all
+  four sides or not at all.- `-m-*` and `-space-x-*` - a negative margin needs a negative pad, and Tk rejects one
+  (`bad pad value "-8": must be positive screen distance`), so the class is refused rather
+  than half applied.
 - `sm:` and `xs:` - not offered, see Breakpoints.
 - `opacity-*`, `mix-blend-*`, `bg-gradient-*`, `outline-*` - Tk draws flat, opaque
   rectangles.
@@ -287,8 +327,7 @@ with:
 
 - `bg-transparent` parses, and then paints nothing: a Tk widget always paints its own
   background, so a label still needs a `bg-*` matching its parent.
-- `gap-*` outside a flex container, and `items-*` / `justify-*` on a widget that is not a
-  flex container.
+- `items-*` / `justify-*` on a widget that is not a flex container.
 
 And some classes work only where Tk has something to hang them on:
 
@@ -305,7 +344,7 @@ And some classes work only where Tk has something to hang them on:
 
 ## Status
 
-tkwind is at 0.1.0 and is still being worked on. More of the Tailwind utility set is added
+tkwind is at 0.1.5 and is still being worked on. More of the Tailwind utility set is added
 over time, working towards covering all of it.
 
 ## Licence

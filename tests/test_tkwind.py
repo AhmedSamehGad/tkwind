@@ -653,6 +653,335 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual(pressed, [1])
 
 
+class MarginParseTests(unittest.TestCase):
+    """m-*, space-* and the axis split of gap-* in a class string."""
+
+    def test_margin_on_all_four_sides(self):
+        style = uc.parse("m-4")
+        for key in ("mt", "mr", "mb", "ml"):
+            self.assertEqual(style[key], 16)
+
+    def test_margin_sides_override_one_at_a_time(self):
+        style = uc.parse("m-4 mt-1 ml-0")
+        self.assertEqual(style["mt"], 4)
+        self.assertEqual(style["ml"], 0)
+        self.assertEqual(style["mr"], 16)
+        self.assertEqual(style["mb"], 16)
+
+    def test_margin_axes(self):
+        style = uc.parse("mx-2 my-6")
+        self.assertEqual((style["ml"], style["mr"]), (8, 8))
+        self.assertEqual((style["mt"], style["mb"]), (24, 24))
+
+    def test_auto_margins(self):
+        style = uc.parse("mx-auto")
+        self.assertEqual((style["ml"], style["mr"]), ("auto", "auto"))
+        self.assertNotIn("mt", style)
+
+    def test_arbitrary_margin(self):
+        style = uc.parse("m-[13] mt-[1.5rem]")
+        self.assertEqual(style["mr"], 13)
+        self.assertEqual(style["mt"], 24)
+
+    def test_margin_is_not_padding(self):
+        style = uc.parse("p-4 m-2")
+        self.assertEqual((style["padx"], style["pady"]), (16, 16))
+        self.assertEqual(style["mt"], 8)
+
+    def test_space_and_gap_axes(self):
+        self.assertEqual(uc.parse("space-x-4")["space_x"], 16)
+        self.assertEqual(uc.parse("space-y-1.5")["space_y"], 6)
+        self.assertEqual(uc.parse("gap-x-2")["gap_x"], 8)
+        self.assertEqual(uc.parse("gap-y-3")["gap_y"], 12)
+        self.assertEqual(uc.parse("gap-4")["gap"], 16)
+
+    def test_a_negative_margin_is_rejected(self):
+        # Tk refuses a negative pad, so the class is refused rather than half applied
+        with self.assertRaises(uc.UnknownUtility):
+            uc.parse("-mt-2")
+
+    def test_a_step_off_the_scale_is_rejected(self):
+        with self.assertRaises(uc.UnknownUtility):
+            uc.parse("m-13")
+
+
+class MarginTests(unittest.TestCase):
+    """m-* and the auto margins, as the geometry manager receives them."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def pads(self, widget):
+        info = widget.pack_info() if widget.winfo_manager() == "pack" else widget.grid_info()
+        return (uc._pad_pair(info["padx"]), uc._pad_pair(info["pady"]))
+
+    def test_a_margin_on_pack(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "m-4")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(self.pads(label), ((16, 16), (16, 16)))
+
+    def test_each_side_lands_on_its_own_edge(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "mt-2 mb-4 ml-1 mr-3")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(self.pads(label), ((4, 12), (8, 16)))
+
+    def test_a_margin_on_grid(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "m-3")
+        label.grid(row=0, column=0)
+        ROOT.update()
+        self.assertEqual(self.pads(label), ((12, 12), (12, 12)))
+        self.assertEqual((label.winfo_x(), label.winfo_y()), (12, 12))
+
+    def test_your_own_padding_is_kept_and_the_margin_adds_to_it(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "mx-2")
+        label.pack(padx=10)
+        ROOT.update()
+        self.assertEqual(self.pads(label)[0], (18, 18))
+
+    def test_a_margin_reaches_a_widget_packed_before_it_was_styled(self):
+        label = tk.Label(self.page, text="hi")
+        label.pack()
+        ROOT.update()
+        uc.apply(label, "m-2")
+        ROOT.update()
+        self.assertEqual(self.pads(label), ((8, 8), (8, 8)))
+
+    def test_a_breakpoint_can_turn_a_margin_on_and_off(self):
+        label = tk.Label(self.page, text="hi")
+        ROOT._uc_width = 800
+        uc.apply(label, "md:m-4")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(self.pads(label)[0], (16, 16))
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertEqual(self.pads(label)[0], (0, 0))
+
+    def test_an_auto_margin_centres_without_padding(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "mx-auto")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(self.pads(label)[0], (0, 0))
+        self.assertEqual(label.pack_info()["anchor"], "n")
+
+    def test_an_auto_margin_in_a_grid_only_means_no_padding(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "my-auto")
+        label.grid(row=0, column=0)
+        ROOT.update()
+        self.assertEqual(self.pads(label)[1], (0, 0))
+        self.assertEqual(label.grid_info()["sticky"], "")
+
+
+class SiblingSpacingTests(unittest.TestCase):
+    """space-* and gap-* between children, inside a flex container and outside."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def side(self, widget, which):
+        info = widget.pack_info()
+        return uc._pad_pair(info[which])
+
+    def test_space_x_between_children_in_a_row(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "space-x-2")
+        row.pack()
+        children = []
+        for name in ("one", "two", "three"):
+            child = tk.Label(row, text=name)
+            child.pack(side="left")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children],
+                         [(0, 0), (8, 0), (8, 0)])
+
+    def test_space_y_between_stacked_children(self):
+        column = tk.Frame(self.page)
+        uc.apply(column, "space-y-2")
+        column.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(column, text=name)
+            child.pack()
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "pady") for c in children],
+                         [(0, 0), (8, 0)])
+
+    def test_space_reaches_children_added_after_the_class(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "space-x-4")
+        row.pack()
+        ROOT.update()
+        late = tk.Label(row, text="late")
+        late.pack(side="left")
+        first = tk.Label(row, text="first")
+        first.pack(side="left")
+        ROOT.update()
+        ROOT.update_idletasks()
+        self.assertEqual(self.side(late, "padx"), (0, 0))
+        self.assertEqual(self.side(first, "padx"), (16, 0))
+
+    def test_gap_spaces_a_plain_stack(self):
+        column = tk.Frame(self.page)
+        uc.apply(column, "gap-2")
+        column.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(column, text=name)
+            uc.apply(child, "bg-white")
+            child.pack()
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "pady") for c in children],
+                         [(0, 0), (8, 0)])
+
+    def test_gap_spaces_a_plain_row(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "gap-3")
+        row.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white")
+            child.pack(side="left")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children],
+                         [(0, 0), (12, 0)])
+
+    def test_gap_x_does_nothing_in_a_stack(self):
+        column = tk.Frame(self.page)
+        uc.apply(column, "gap-x-4")
+        column.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(column, text=name)
+            uc.apply(child, "bg-white")
+            child.pack()
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children], [(0, 0), (0, 0)])
+
+    def test_gap_lands_between_grid_rows_and_columns(self):
+        grid = tk.Frame(self.page)
+        grid.pack()
+        cells = {}
+        for row in range(2):
+            for column in range(2):
+                cell = tk.Label(grid, text="cell")
+                uc.apply(cell, "bg-white")
+                cell.grid(row=row, column=column)
+                cells[(row, column)] = cell
+        uc.apply(grid, "gap-3")
+        ROOT.update()
+        def pads(cell):
+            info = cell.grid_info()
+            return (uc._pad_pair(info["padx"]), uc._pad_pair(info["pady"]))
+        self.assertEqual(pads(cells[(0, 0)]), ((0, 0), (0, 0)))
+        self.assertEqual(pads(cells[(0, 1)]), ((12, 0), (0, 0)))
+        self.assertEqual(pads(cells[(1, 0)]), ((0, 0), (12, 0)))
+        self.assertEqual(pads(cells[(1, 1)]), ((12, 0), (12, 0)))
+
+    def test_taking_the_gap_away_takes_the_padding_away(self):
+        column = tk.Frame(self.page)
+        uc.apply(column, "gap-2")
+        column.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(column, text=name)
+            uc.apply(child, "bg-white")
+            child.pack()
+            children.append(child)
+        ROOT.update()
+        self.assertEqual(self.side(children[1], "pady"), (8, 0))
+        uc.apply(column, "bg-white")
+        ROOT.update()
+        self.assertEqual(self.side(children[1], "pady"), (0, 0))
+
+    def test_a_margin_and_a_gap_add_up(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row gap-2")
+        row.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "m-1")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children],
+                         [(4, 4), (12, 4)])
+
+    def test_gap_x_in_a_flex_row(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row gap-x-3")
+        row.pack()
+        children = []
+        for name in ("one", "two", "three"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children],
+                         [(0, 0), (12, 0), (12, 0)])
+
+    def test_space_adds_to_a_flex_gap(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row gap-2 space-x-2")
+        row.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual([self.side(c, "padx") for c in children],
+                         [(0, 0), (16, 0)])
+
+    def test_a_breakpoint_can_change_the_gap(self):
+        row = tk.Frame(self.page)
+        ROOT._uc_width = 800
+        uc.apply(row, "flex flex-row gap-2 md:gap-4")
+        row.pack()
+        children = []
+        for name in ("one", "two"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        self.assertEqual(self.side(children[1], "padx"), (16, 0))
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertEqual(self.side(children[1], "padx"), (8, 0))
+
+    def test_a_wrapped_row_keeps_child_margins(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-wrap gap-2 w-full bg-white")
+        row.pack(fill="x")
+        children = []
+        for name in ("one", "two", "three"):
+            child = tk.Label(row, text=name)
+            uc.apply(child, "m-1 px-2")
+            children.append(child)
+        ROOT.update()
+        uc._wrap_layout(row, row._tkwind_flex, 400)
+        ROOT.update()
+        self.assertEqual([child.winfo_x() for child in children][0], 4)
+        for first, second in zip(children, children[1:]):
+            self.assertEqual(second.winfo_x() - first.winfo_x(),
+                             first.winfo_reqwidth() + 16)
+
+
 class RegressionTests(unittest.TestCase):
     """The parts that were already there and must keep working."""
 
