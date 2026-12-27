@@ -983,6 +983,50 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class FlexDestroyTests(unittest.TestCase):
+    """What a row looks like after one of its children goes away."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def row(self, classes, count=3):
+        row = tk.Frame(self.page)
+        uc.apply(row, classes)
+        row.pack(fill="x")
+        children = []
+        for name in range(count):
+            child = tk.Label(row, text=str(name))
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        return row, children
+
+    def settle(self):
+        ROOT.update()
+        ROOT.update()
+
+    def test_the_gap_moves_off_the_child_that_is_now_first(self):
+        row, children = self.row("flex flex-row gap-2")
+        self.assertEqual(uc._pad_pair(children[1].pack_info()["padx"]), (8, 0))
+        children[0].destroy()
+        self.settle()
+        self.assertEqual(uc._pad_pair(children[1].pack_info()["padx"]), (0, 0))
+        self.assertEqual(uc._pad_pair(children[2].pack_info()["padx"]), (8, 0))
+
+    def test_a_centred_row_stays_centred(self):
+        row, children = self.row("flex flex-row justify-center w-full", count=3)
+        children[-1].destroy()
+        self.settle()
+        left = children[0].winfo_x()
+        right = row.winfo_width() - (children[1].winfo_x() + children[1].winfo_width())
+        self.assertLessEqual(abs(left - right), 2)
+
+    def test_destroying_the_container_does_not_raise(self):
+        row, children = self.row("flex flex-row gap-2")
+        row.destroy()
+        self.settle()
+
+
 class FlexJustifyTests(unittest.TestCase):
     """Where justify-* puts the children of a row."""
 

@@ -1262,6 +1262,7 @@ def _pack_into_flex(widget, parent, style, update=False):
     widget._uc_flex_packed = True
     widget._uc_order = style.get("order")
     parent["count"] = index + 1
+    _bind_flex_destroy(widget)
     # A centred row needs a closing spacer that stays last as children arrive
     if justify == "center":
         tail = parent.get("tail")
@@ -1270,6 +1271,44 @@ def _pack_into_flex(widget, parent, style, update=False):
         else:
             tail.pack_forget()
             tail.pack(side=side, expand=True, fill="y" if side == "top" else "x")
+
+
+# A child that goes away leaves a gap in the row it was in: the gap it carried
+# moves to whoever follows it, and a spacer it owned stays behind
+def _bind_flex_destroy(widget):
+    if getattr(widget, "_uc_flex_destroy_bound", False):
+        return
+    widget._uc_flex_destroy_bound = True
+    widget.bind("<Destroy>", lambda event: _on_flex_child_destroy(widget, event), add="+")
+
+
+def _on_flex_child_destroy(widget, event):
+    if event.widget is not widget:
+        return
+    parent = getattr(widget, "master", None)
+    if parent is None or not getattr(parent, "_tkwind_flex", None):
+        return
+    # The widget is still in the container while its <Destroy> runs, so the layout
+    # is rebuilt once it has actually gone
+    try:
+        parent.after_idle(lambda: _relayout_flex(parent))
+    except tk.TclError:
+        pass
+
+
+def _relayout_flex(container):
+    config = getattr(container, "_tkwind_flex", None)
+    if not config:
+        return
+    try:
+        if not container.winfo_exists():
+            return
+        if _wrapping(config):
+            _wrap_layout(container, config)
+        else:
+            _rebuild_flex(container, config)
+    except tk.TclError:
+        pass
 
 
 # A direction, gap or alignment change re-packs every child, spacers included
