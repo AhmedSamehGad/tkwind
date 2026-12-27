@@ -1348,6 +1348,205 @@ class TruncateTests(unittest.TestCase):
         ROOT.update()
 
 
+class FocusStateTests(unittest.TestCase):
+    """focus-* is a state like hover: the widget changes while it holds the keyboard."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_focus_changes_the_background_and_gives_it_back(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-blue-600 fg-white focus-bg-blue-800")
+        button.pack(pady=10)
+        ROOT.update()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+        on, off = button._uc_focus
+        on()
+        self.assertEqual(button.cget("bg"), "#1e40af")
+        off()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+
+    def test_focus_and_hover_stack(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white hover-bg-slate-100 focus-bg-blue-600 focus-fg-white")
+        button.pack()
+        ROOT.update()
+        enter, leave = button._uc_hover
+        on, off = button._uc_focus
+        on()
+        enter()
+        # the hover colour sits on top of the focus colour while both are on
+        self.assertEqual(button.cget("bg"), "#f1f5f9")
+        leave()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+        off()
+        self.assertEqual(button.cget("bg"), "#ffffff")
+
+    def test_a_ttk_button_gets_a_style_of_its_own_for_focus(self):
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white focus-bg-blue-800")
+        button.pack()
+        ROOT.update()
+        base = button.cget("style")
+        on, off = button._uc_focus
+        on()
+        focused = button.cget("style")
+        self.assertNotEqual(base, focused)
+        self.assertEqual(ttk.Style(button).lookup(focused, "background"), "#1e40af")
+        off()
+        self.assertEqual(button.cget("style"), base)
+
+    def test_a_parent_does_not_take_focus_from_its_child(self):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, "bg-white focus-bg-slate-300 p-2")
+        frame.pack()
+        entry = tk.Entry(frame)
+        entry.pack()
+        ROOT.update()
+        # Tk sends FocusIn to the parents too, so the widget that holds the
+        # keyboard is the one to ask, and the frame must stay as it is
+        uc._focus_enter(frame)
+        self.assertEqual(frame.cget("bg"), "#ffffff")
+        uc._set_state(frame, "focus", True)
+        self.assertEqual(frame.cget("bg"), "#cbd5e1")
+
+    def test_focus_arrives_from_the_keyboard_itself(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white focus-bg-slate-900")
+        button.pack()
+        ROOT.update()
+        ROOT.focus_force()
+        ROOT.update()
+        button.focus_set()
+        ROOT.update()
+        if button.focus_get() is not button:  # a window manager that gives no focus
+            self.skipTest("no keyboard focus to give in this environment")
+        self.assertEqual(button.cget("bg"), "#0f172a")
+
+    def test_dropping_the_class_drops_the_binding(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white focus-bg-slate-200")
+        self.assertIsNotNone(label._uc_focus)
+        uc.apply(label, "")
+        self.assertIsNone(label._uc_focus)
+
+
+class DescribeTests(unittest.TestCase):
+    """describe() says what a widget looks like in words a person can listen to."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def tearDown(self):
+        ROOT._uc_width = None
+
+    def test_a_colour_is_named_and_then_described(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-slate-500 fg-white")
+        ROOT.update()
+        text = uc.describe(label)
+        self.assertIn("Background slate-500, a mid grey-blue.", text)
+        self.assertIn("Text white.", text)
+
+    def test_padding_says_which_sides(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "p-4")
+        ROOT.update()
+        self.assertIn("16 pixels of padding on all sides.", uc.describe(label))
+        uc.apply(label, "px-2")
+        ROOT.update()
+        self.assertIn("Padding of 8 pixels on the left and right and 16 pixels above "
+                      "and below.", uc.describe(label))
+
+    def test_size_and_weight_and_corners(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "text-xl font-bold rounded-lg")
+        ROOT.update()
+        text = uc.describe(label)
+        self.assertIn("Text at 20 pixels, bold.", text)
+        self.assertIn("Rounded corners, 8 pixel radius.", text)
+
+    def test_a_border_names_its_colour(self):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, "bg-white border border-slate-200")
+        frame.pack()
+        ROOT.update()
+        self.assertIn("A 1 pixel border in slate-200, a light grey-blue.",
+                      uc.describe(frame))
+
+    def test_a_colour_outside_the_theme_is_described_in_words(self):
+        text = uc.describe_classes("bg-[#1da1f2]")
+        self.assertIn("#1da1f2", text)
+        self.assertIn("blue", text)
+
+    def test_every_state_says_what_changes(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white hover-bg-slate-100 focus-bg-blue-600 focus-fg-white")
+        button.pack()
+        ROOT.update()
+        text = uc.describe(button)
+        self.assertIn("When the pointer is over it, the background becomes slate-100, "
+                      "a very light grey-blue.", text)
+        self.assertIn("When it has keyboard focus, the background becomes blue-600, "
+                      "a deep blue and the text colour becomes white.", text)
+
+    def test_a_state_only_ttk_can_show_says_so(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white disabled-bg-slate-300")
+        ROOT.update()
+        self.assertIn("Only ttk widgets show that one.", uc.describe(label))
+
+    def test_the_widget_says_what_it_is_and_what_it_reads(self):
+        button = ttk.Button(self.page, text="Save changes")
+        uc.apply(button, "bg-blue-600 fg-white")
+        button.pack()
+        ROOT.update()
+        self.assertTrue(uc.describe(button).startswith(
+            'A ttk button reading "Save changes".'))
+
+    def test_a_container_says_how_its_children_sit(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row justify-center gap-2 bg-white")
+        row.pack()
+        ROOT.update()
+        self.assertIn("Its children sit in a row, centred, with 8 pixels between them.",
+                      uc.describe(row))
+
+    def test_lines_gives_one_sentence_per_line(self):
+        lines = uc.describe_classes("bg-slate-900 fg-white p-2", lines=True)
+        self.assertIsInstance(lines, list)
+        self.assertEqual(lines[0], "Background slate-900, a very dark grey-blue.")
+        self.assertIn("Text white.", lines)
+
+    def test_margins_say_which_sides(self):
+        self.assertEqual(uc.describe_classes("m-4"),
+                         "A margin of 16 pixels on all sides.")
+        self.assertIn("An automatic margin on the left and right centres it",
+                      uc.describe_classes("mx-auto"))
+
+    def test_a_transparent_background_says_what_that_means(self):
+        self.assertIn("whatever is behind it shows through",
+                      uc.describe_classes("bg-transparent"))
+
+    def test_a_widget_with_no_classes_says_so(self):
+        label = tk.Label(self.page, text="hi")
+        self.assertIn("It has no tkwind classes on it.", uc.describe(label))
+
+    def test_a_theme_colour_is_never_read_out_as_a_hex_code(self):
+        self.assertNotIn("#", uc.describe_classes("bg-blue-600 fg-white"))
+
+    def test_the_description_follows_the_window_width(self):
+        label = tk.Label(self.page, text="hi")
+        ROOT._uc_width = 800
+        uc.apply(label, "bg-white md:bg-slate-900")
+        ROOT.update()
+        self.assertIn("Background slate-900", uc.describe(label))
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertIn("Background white", uc.describe(label))
+
+
 class RegressionTests(unittest.TestCase):
     """The parts that were already there and must keep working."""
 
