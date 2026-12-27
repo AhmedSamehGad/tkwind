@@ -346,9 +346,9 @@ be read by walking through it with Tab, and a description that was just read out
 on; `uc.describe_speech()` with no argument says which it is. Speech is on by default wherever a
 voice can be reached.
 
-With no NVDA, on Linux or macOS, or with speech turned off, there is no voice to use: the
-descriptions are printed to the console exactly as they were before there was any speech. A
-missing DLL is an ordinary case, not an error.
+With no NVDA, with NVDA not running, on Linux or macOS, or with speech turned off, there is no
+voice to use: the descriptions are printed to the console exactly as they were before there was
+any speech. A missing DLL is an ordinary case, not an error.
 
 Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`. A
 colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`

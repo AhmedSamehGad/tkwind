@@ -16,8 +16,8 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   own controller client instead of printed, and a marked widget says itself again when it takes
   keyboard focus, so a window can be read with Tab. The client DLL is found from the NVDA install
   directory, the `NVDA_PATH` environment variable, the `nvda.exe` entry Windows keeps, or the usual
-  `Program Files` places. No NVDA, no Windows, or no DLL: the descriptions are printed exactly as
-  before, and nothing else changes.
+  `Program Files` places. No NVDA, NVDA not running, no Windows, or no DLL: the descriptions are
+  printed exactly as before, and nothing else changes.
 - **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
   by default wherever a voice can be reached.
 - **`stop_describe()`** takes the marker off every widget that carried it and stops the reading,

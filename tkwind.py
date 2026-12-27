@@ -2836,6 +2836,22 @@ class _NVDAVoice:
         self.dll.nvdaController_speakText.restype = ctypes.c_long
         self.dll.nvdaController_cancelSpeech.argtypes = []
         self.dll.nvdaController_cancelSpeech.restype = ctypes.c_long
+        try:
+            self.dll.nvdaController_testIfRunning.argtypes = []
+            self.dll.nvdaController_testIfRunning.restype = ctypes.c_long
+            self._can_test = True
+        except AttributeError:
+            # an older client without the check: trust it and try to speak
+            self._can_test = False
+
+    def running(self):
+        """True while NVDA itself is up, so a closed NVDA is not a silent window."""
+        if not self._can_test:
+            return True
+        try:
+            return self.dll.nvdaController_testIfRunning() == 0
+        except Exception:  # noqa: BLE001
+            return False
 
     def speak(self, text):
         try:
@@ -2907,10 +2923,17 @@ def _nvda_client():
 
 
 def _voice():
-    """The voice to speak with, or None when speech is off or there is no NVDA."""
+    """The voice to speak with, or None when speech is off or there is no NVDA.
+
+    A controller client that loads while NVDA itself is not running cannot say
+    anything, so that counts as no voice: the descriptions are printed instead.
+    """
     if not _SPEECH_ON:
         return None
-    return _nvda_client()
+    client = _nvda_client()
+    if client is None or not client.running():
+        return None
+    return client
 
 
 def _say(widget, text, interrupt=False):
@@ -2968,7 +2991,7 @@ def describe_speech(on=None):
     """
     global _SPEECH_ON
     if on is None:
-        return bool(_SPEECH_ON and _nvda_client() is not None)
+        return _voice() is not None
     _SPEECH_ON = bool(on)
     if not _SPEECH_ON:
         voice = _nvda_client()
