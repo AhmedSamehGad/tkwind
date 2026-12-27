@@ -982,6 +982,44 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class TtkWidgetTests(unittest.TestCase):
+    """ttk widgets whose layout lives under an oriented style name."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_a_progressbar_can_be_styled(self):
+        bar = ttk.Progressbar(self.page)
+        uc.apply(bar, "bg-blue-600 px-2 py-1")
+        bar.pack()
+        ROOT.update()
+        self.assertTrue(bar.cget("style").endswith("TProgressbar"))
+
+    def test_a_horizontal_and_a_vertical_scale_can_be_styled(self):
+        for orient in ("horizontal", "vertical"):
+            scale = ttk.Scale(self.page, orient=orient)
+            uc.apply(scale, "bg-slate-300")
+            scale.pack()
+            ROOT.update()
+            self.assertIn(orient.capitalize() + ".", scale.cget("style"))
+
+    def test_a_scale_can_be_styled_twice(self):
+        scale = ttk.Scale(self.page)
+        uc.apply(scale, "bg-slate-300")
+        ROOT.update()
+        uc.apply(scale, "bg-slate-500")
+        ROOT.update()
+        self.assertEqual(scale.cget("style").count("UC"), 1)
+
+    def test_a_widget_keeps_its_own_style_in_front(self):
+        button = ttk.Button(self.page, text="go")
+        ttk.Style(button).configure("Custom.TButton", background="#123456")
+        button.configure(style="Custom.TButton")
+        uc.apply(button, "bg-blue-600 fg-white")
+        ROOT.update()
+        self.assertTrue(button.cget("style").endswith("Custom.TButton"))
+
+
 class TruncateTests(unittest.TestCase):
     """truncate only applies to a widget that has text of its own."""
 

@@ -2121,6 +2121,31 @@ def _use_clam(widget):
     root._uc_theme_checked = True
 
 
+# The style a generated one inherits from. A ttk style inherits from the style whose
+# name it extends, so the generated name has to keep the widget's own style in front
+# of it: a Progressbar and a Scale look their layout up under "Horizontal.TProgressbar"
+# and "Horizontal.TScale", and a bare "UC1234.TProgressbar" finds no layout at all.
+def _ttk_base(widget):
+    try:
+        current = widget.cget("style") or ""
+    except tk.TclError:
+        current = ""
+    if current.startswith("UC") and "." in current:
+        # our own name from an earlier apply: keep what it inherited from
+        current = current.split(".", 1)[1]
+    if current:
+        return current
+    # A widget with an orientation keeps its layout under "Horizontal.TScale" and
+    # "Vertical.TProgressbar", so the orientation is part of the name it inherits
+    try:
+        orient = str(widget.cget("orient")).capitalize()
+    except tk.TclError:
+        orient = ""
+    if orient in ("Horizontal", "Vertical"):
+        return orient + "." + widget.winfo_class()
+    return widget.winfo_class()
+
+
 # Build a ttk style once per unique look, named by a hash of that look
 def _ttk_style(widget, style, variant=""):
     global STYLE_BUILD_COUNT
@@ -2132,7 +2157,7 @@ def _ttk_style(widget, style, variant=""):
     if variant == "":
         payload["disabled"] = states.get("disabled")
     digest = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
-    name = f"UC{variant}{digest}.{widget.winfo_class()}"
+    name = f"UC{variant}{digest}.{_ttk_base(widget)}"
     if name in cache:
         return name
 
