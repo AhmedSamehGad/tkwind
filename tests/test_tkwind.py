@@ -983,6 +983,39 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class StateBreakpointTests(unittest.TestCase):
+    """A state class inside a breakpoint is a state, not a plain class."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_a_hover_inside_a_breakpoint_is_a_hover(self):
+        style = uc.parse("bg-white md:hover-bg-blue-700")
+        resolved = uc._resolve(style, 800)
+        self.assertEqual(resolved["bg"], "#ffffff")
+        self.assertEqual(resolved["states"]["hover"]["bg"], "#1d4ed8")
+        self.assertNotIn("states", uc._resolve(style, 700))
+
+    def test_a_state_inside_a_breakpoint_adds_to_the_one_outside(self):
+        style = uc.parse("hover-bg-slate-100 md:hover-bg-blue-700")
+        self.assertEqual(uc._resolve(style, 800)["states"]["hover"]["bg"], "#1d4ed8")
+        self.assertEqual(uc._resolve(style, 700)["states"]["hover"]["bg"], "#f1f5f9")
+
+    def test_a_disabled_inside_a_breakpoint_stays_disabled(self):
+        style = uc.parse("md:disabled-bg-slate-300")
+        self.assertEqual(uc._resolve(style, 800)["states"]["disabled"]["bg"], "#cbd5e1")
+        self.assertNotIn("bg", uc._resolve(style, 800))
+
+    def test_a_widget_keeps_its_background_at_the_breakpoint(self):
+        label = tk.Label(self.page, text="hi")
+        ROOT._uc_width = 800
+        uc.apply(label, "bg-white md:hover-bg-blue-700")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#ffffff")
+        self.assertIsNotNone(getattr(label, "_uc_hover", None))
+
+
 class FlexBreakpointTests(unittest.TestCase):
     """A flex class that stops applying has to stop laying the children out."""
 

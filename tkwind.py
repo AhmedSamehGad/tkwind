@@ -341,7 +341,12 @@ def parse(classes, strict=True):
             continue
         rule = _normalize(dict(rule))
         if breakpoint:
-            responsive.setdefault(breakpoint, {}).update(rule)
+            target = responsive.setdefault(breakpoint, {})
+            if state is not None:
+                # md:hover-bg-blue-700 is a hover colour that only exists above the
+                # breakpoint, not a background colour that arrives with it
+                target = target.setdefault("states", {}).setdefault(state, {})
+            target.update(rule)
             continue
         target = base if state is None else states.setdefault(state, {})
         target.update(rule)
@@ -1404,7 +1409,15 @@ def _resolve(style, width):
     responsive = style.get("responsive") or {}
     for name, min_width in BREAKPOINTS:
         if width >= min_width and name in responsive:
-            resolved.update(responsive[name])
+            extra = dict(responsive[name])
+            states = extra.pop("states", None)
+            resolved.update(extra)
+            if states:
+                # a state inside a breakpoint adds to the states outside it
+                merged = dict(resolved.get("states") or {})
+                for key, value in states.items():
+                    merged[key] = dict(merged.get(key) or {}, **value)
+                resolved["states"] = merged
     resolved["breakpoint"] = _active_breakpoint(width)
     return _normalize(resolved)
 
