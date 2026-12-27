@@ -2806,6 +2806,7 @@ def _print_marked(root):
     if root in _DESCRIBE_PRINTED:
         return
     _DESCRIBE_PRINTED.add(root)
+    _take_focus(root)
     try:
         root.update_idletasks()
     except tk.TclError:
@@ -2814,6 +2815,41 @@ def _print_marked(root):
     lines, spoken = _opening_lines(root, widgets)
     _read_out(lines, spoken)
     _restart_walk(root)
+
+
+def _take_focus(root):
+    """Give the window the keyboard, so a script started from a console is heard.
+
+    A window launched from a terminal does not always get the keyboard: the
+    terminal keeps it, and the window then sits there answering no key at all.
+    Someone who cannot see cannot click the window to give it the keyboard, so a
+    window that carries the marker takes it when it opens. An application without
+    the marker is left alone.
+    """
+    try:
+        root.lift()
+        root.focus_force()
+    except tk.TclError:
+        return
+    if os.name != "nt":
+        return
+    # Windows keeps the keyboard with the front window, and a window started from
+    # a console is not it. Asking to be the front window for a moment is what
+    # hands the keyboard over; the request is dropped again straight away.
+    try:
+        root.attributes("-topmost", True)
+        root.after(200, lambda: _drop_topmost(root))
+    except tk.TclError:
+        pass
+
+
+def _drop_topmost(root):
+    """Let the window back into the ordinary stack, once it has the keyboard."""
+    try:
+        root.attributes("-topmost", False)
+        root.focus_force()
+    except tk.TclError:
+        pass
 
 
 def _opening_lines(window, widgets):

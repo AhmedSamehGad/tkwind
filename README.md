@@ -341,6 +341,13 @@ Marked widgets are found wherever they are: inside frames and nested containers,
 alike. The word paints nothing and changes no layout. An application with no marked widget prints
 nothing at all.
 
+The window also takes the keyboard when it opens. A Tk window started from a terminal does not
+always get it: the terminal keeps it, and the window then answers no key at all, which is not
+something a blind user can fix by clicking the window. A window that carries the marker takes the
+keyboard itself, so the script can be launched and heard without touching anything else. On
+Windows it also asks to be the front window for a moment, because Windows keeps the keyboard with
+the front window. An application that does not use the marker is left alone.
+
 `uc.stop_describe()` takes the marker off every widget that carried it and stops the reading, so
 the application behaves as if the word had never been written. `uc.undescribe()` is the same
 function under the name it was first asked for.

@@ -29,6 +29,11 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   before, and nothing else changes.
 - **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
   by default wherever a voice can be reached.
+- **The window takes the keyboard when it opens**: a Tk window started from a terminal does not
+  always get it, and the window then answers no key at all, which a blind user cannot fix by
+  clicking it. A window that carries the marker takes the keyboard itself when the opening run
+  begins, and on Windows asks to be the front window for a moment so the console cannot keep it.
+  An application without the marker is left alone.
 - **Three keys** on every window that has a marked widget: **Ctrl+Shift+D** reads the whole window
   again in the same two phases as the opening, and **Ctrl+Shift+J** / **Ctrl+Shift+K** walk it one
   widget at a time, forwards and back, reading each as it lands on it, including widgets that
