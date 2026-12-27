@@ -12,7 +12,15 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   of the screen first. No print call is needed in the application, marked widgets inside frames
   and nested containers are found, and both `tk` and `ttk` widgets work. The word paints nothing
   and changes no layout, and an application with no marked widget prints nothing.
-- **`stop_describe()`** takes the marker off every widget that carried it and stops the printing,
+- **Speaking the descriptions**: where NVDA is installed, a description is spoken through NVDA's
+  own controller client instead of printed, and a marked widget says itself again when it takes
+  keyboard focus, so a window can be read with Tab. The client DLL is found from the NVDA install
+  directory, the `NVDA_PATH` environment variable, the `nvda.exe` entry Windows keeps, or the usual
+  `Program Files` places. No NVDA, no Windows, or no DLL: the descriptions are printed exactly as
+  before, and nothing else changes.
+- **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
+  by default wherever a voice can be reached.
+- **`stop_describe()`** takes the marker off every widget that carried it and stops the reading,
   so the application behaves as if the class had never been there. `undescribe()` is an alias.
 - **`describe(widget)`**: what a widget looks like, in words. A colour is named and then
   described (`slate-500, a mid grey-blue`), a size carries its unit, padding says which sides

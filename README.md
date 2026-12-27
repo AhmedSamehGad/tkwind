@@ -312,8 +312,9 @@ save = ttk.Button(card, text="Save changes")
 uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg describe")
 ```
 
-Nothing else in the application calls anything. The window opens, and every marked widget
-prints its own description, one after another, the top of the screen first:
+Nothing else in the application calls anything. The window opens, and every marked widget says
+its own description, one after another, the top of the screen first. On Windows with NVDA
+installed it is spoken; anywhere else it is printed:
 
 ```
 A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep blue.
@@ -328,9 +329,26 @@ Marked widgets are found wherever they are: inside frames and nested containers,
 alike. The word paints nothing and changes no layout; it only says "read this one out". An
 application with no marked widget prints nothing at all.
 
-`uc.stop_describe()` takes the marker off every widget that carried it and stops the printing, so
+`uc.stop_describe()` takes the marker off every widget that carried it and stops the reading, so
 the application behaves as if the word had never been written. `uc.undescribe()` is the same
 function under the name it was first asked for.
+
+### Hearing it
+
+Where NVDA is installed, the descriptions are spoken rather than printed. tkwind finds NVDA's own
+controller client (`nvdaControllerClient64.dll`, or the 32-bit one for a 32-bit Python) in the
+NVDA install directory on the machine, through the `NVDA_PATH` environment variable, the `nvda.exe`
+entry Windows keeps for it, or the usual `Program Files` places, and asks it to say each
+description. A marked widget also says itself again when it takes keyboard focus, so a window can
+be read by walking through it with Tab, and a description that was just read out is not repeated.
+
+`uc.describe_speech(False)` turns the speaking off and `uc.describe_speech(True)` turns it back
+on; `uc.describe_speech()` with no argument says which it is. Speech is on by default wherever a
+voice can be reached.
+
+With no NVDA, on Linux or macOS, or with speech turned off, there is no voice to use: the
+descriptions are printed to the console exactly as they were before there was any speech. A
+missing DLL is an ordinary case, not an error.
 
 Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`. A
 colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`

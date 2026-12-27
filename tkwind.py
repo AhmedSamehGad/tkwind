@@ -15,10 +15,12 @@ read a window back to the person who built it.
 from __future__ import annotations
 
 import colorsys
+import ctypes
 import hashlib
 import json
 import math
 import os
+import time
 import warnings
 import weakref
 import tkinter as tk
@@ -2728,6 +2730,7 @@ def _mark(widget):
         return
     _MARKED.add(widget)
     _arm_describe(widget)
+    _bind_describe_focus(widget)
 
 
 def _arm_describe(widget):
@@ -2759,7 +2762,12 @@ def _schedule_describe(root):
 
 
 def _print_marked(root):
-    """Print every marked widget in the window, top of the screen first."""
+    """Read out every marked widget in the window, top of the screen first.
+
+    With a voice the descriptions are spoken; without one, or with speech turned
+    off, they are printed to the console exactly as they were before there was
+    any speech.
+    """
     _DESCRIBE_PENDING.pop(root, None)
     if root in _DESCRIBE_PRINTED:
         return
@@ -2768,12 +2776,15 @@ def _print_marked(root):
         root.update_idletasks()
     except tk.TclError:
         return
-    first = True
+    printed = False
     for widget in _marked_in(root):
-        if not first:
+        text = describe(widget)
+        if _say(widget, text):
+            continue
+        if printed:
             print()
-        print(describe(widget))
-        first = False
+        print(text)
+        printed = True
 
 
 def _marked_in(widget):
@@ -2788,6 +2799,182 @@ def _marked_in(widget):
         if _is_overlay(child):
             continue
         yield from _marked_in(child)
+
+
+# --- speaking the descriptions ----------------------------------------------
+#
+# NVDA ships a controller client, nvdaControllerClient64.dll, which lets another
+# program make it talk. When it can be loaded, a description is spoken instead of
+# printed, and a marked widget says itself again when it takes keyboard focus, so
+# a window can be read by tabbing through it.
+#
+# No NVDA, no Windows, no DLL: that is an ordinary case, not an error. The
+# descriptions are printed instead, exactly as they were before speech existed.
+
+# How long a widget is left alone after it has been read out, so the opening run
+# and the focus that follows it do not say the same thing twice
+SPEECH_GUARD_SECONDS = 1.5
+
+_SPEECH_UNTRIED = object()
+
+# The voice, once found: a controller client, or None when there is no NVDA
+_SPEECH = _SPEECH_UNTRIED
+
+# On where a voice can be reached, off everywhere else, and off when he says so
+_SPEECH_ON = True
+
+# When each widget was last read out, so nothing is said twice in a row
+_SPOKEN_AT = weakref.WeakKeyDictionary()
+
+
+class _NVDAVoice:
+    """NVDA's own controller client, so a description is spoken and not printed."""
+
+    def __init__(self, dll):
+        self.dll = dll
+        self.dll.nvdaController_speakText.argtypes = [ctypes.c_wchar_p]
+        self.dll.nvdaController_speakText.restype = ctypes.c_long
+        self.dll.nvdaController_cancelSpeech.argtypes = []
+        self.dll.nvdaController_cancelSpeech.restype = ctypes.c_long
+
+    def speak(self, text):
+        try:
+            self.dll.nvdaController_speakText(text)
+        except Exception:  # noqa: BLE001 - a voice that fails must not stop the app
+            pass
+
+    def cancel(self):
+        try:
+            self.dll.nvdaController_cancelSpeech()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _nvda_dirs():
+    """Where NVDA may be installed, most likely first."""
+    dirs = []
+    configured = os.environ.get("NVDA_PATH")
+    if configured:
+        dirs.append(configured)
+    if os.name != "nt":
+        return dirs
+    try:
+        import winreg
+    except ImportError:
+        winreg = None
+    if winreg is not None:
+        path_key = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\nvda.exe")
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, path_key) as handle:
+                    exe = winreg.QueryValue(handle, None)
+            except OSError:
+                continue
+            if exe:
+                dirs.append(os.path.dirname(exe))
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            dirs.append(os.path.join(base, "NVDA"))
+    seen, ordered = set(), []
+    for directory in dirs:
+        key = os.path.normcase(os.path.abspath(directory))
+        if key not in seen:
+            seen.add(key)
+            ordered.append(directory)
+    return ordered
+
+
+def _nvda_client():
+    """NVDA's controller client, or None when there is no NVDA to speak to."""
+    global _SPEECH
+    if _SPEECH is not _SPEECH_UNTRIED:
+        return _SPEECH
+    _SPEECH = None
+    if os.name == "nt":
+        bits = 64 if ctypes.sizeof(ctypes.c_void_p) == 8 else 32
+        name = "nvdaControllerClient%d.dll" % bits
+        for directory in _nvda_dirs():
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                _SPEECH = _NVDAVoice(ctypes.WinDLL(path))
+            except Exception:  # noqa: BLE001 - a DLL that will not load is no voice
+                _SPEECH = None
+            if _SPEECH is not None:
+                break
+    return _SPEECH
+
+
+def _voice():
+    """The voice to speak with, or None when speech is off or there is no NVDA."""
+    if not _SPEECH_ON:
+        return None
+    return _nvda_client()
+
+
+def _say(widget, text, interrupt=False):
+    """Say one widget's description. False means there is no voice to say it with."""
+    voice = _voice()
+    if voice is None:
+        return False
+    now = time.monotonic()
+    spoken_at = _SPOKEN_AT.get(widget)
+    if spoken_at is not None and now - spoken_at < SPEECH_GUARD_SECONDS:
+        return True
+    if interrupt:
+        voice.cancel()
+    voice.speak(text)
+    _SPOKEN_AT[widget] = now
+    return True
+
+
+def _bind_describe_focus(widget):
+    """Let a marked widget say itself again when it takes the keyboard."""
+    if getattr(widget, "_uc_describe_focus_id", None):
+        return
+    widget._uc_describe_focus_id = widget.bind(
+        "<FocusIn>", lambda _event: _speak_on_focus(widget), add="+")
+
+
+def _unbind_describe_focus(widget):
+    funcid = getattr(widget, "_uc_describe_focus_id", None)
+    if not funcid:
+        return
+    try:
+        widget.unbind("<FocusIn>", funcid)
+    except tk.TclError:
+        pass
+    widget._uc_describe_focus_id = None
+
+
+def _speak_on_focus(widget):
+    """Speak a marked widget as the keyboard reaches it."""
+    if widget not in _MARKED:
+        return
+    # Tk sends FocusIn to the parents too, so ask who really holds the keyboard
+    if not _has_focus(widget):
+        return
+    _say(widget, describe(widget), interrupt=True)
+
+
+def describe_speech(on=None):
+    """Turn speaking the descriptions on or off, and report which it is.
+
+    With no argument it says whether a description will be spoken. With False it
+    goes quiet, and the descriptions are printed instead; with True it speaks
+    again. Speech is on by default wherever NVDA can be reached, and there is
+    nothing to turn on where it cannot.
+    """
+    global _SPEECH_ON
+    if on is None:
+        return bool(_SPEECH_ON and _nvda_client() is not None)
+    _SPEECH_ON = bool(on)
+    if not _SPEECH_ON:
+        voice = _nvda_client()
+        if voice is not None:
+            voice.cancel()
+    return _SPEECH_ON
 
 
 def stop_describe():
@@ -2825,6 +3012,7 @@ def _unbind_describe(root):
 def _unmark(widget):
     """Take the marker off one widget, out of its style and its class string."""
     _MARKED.discard(widget)
+    _unbind_describe_focus(widget)
     record = getattr(widget, "_uc_record", None)
     if not record:
         return
