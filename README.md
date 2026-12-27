@@ -251,6 +251,8 @@ end and grow.
 - When two breakpoints set the same property the wider one wins: `md:bg-slate-100
   lg:bg-slate-800` is slate-100 at 900px and slate-800 at 1100px.
 - A prefixed class beats an unprefixed class of the same property once it applies.
+- A state can be prefixed too: `md:hover-bg-blue-700` is a hover colour that only
+  exists at `md` and wider, not a background colour that arrives with it.
 - Resizing re-resolves every styled widget in the window, 120 ms after the last resize
   event. A class that stops applying puts the widget's previous value back.
 

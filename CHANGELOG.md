@@ -31,6 +31,36 @@ The spacing family, so a class string can lay a page out without hand-written nu
   them for the space between items and between lines.
 - `flex-wrap` measures child margins as part of each child, so a wrapped row keeps them.
 
+### Fixed
+
+- `truncate` raised `unknown option "-text"` on any widget that has no text of its
+  own: a Frame, a Canvas, a Listbox, a Text, a Toplevel, a `ttk.Frame`, a
+  `ttk.Treeview`, a `ttk.Notebook`. It is now skipped on those, the way `w-*` is
+  skipped where Tk has no pixel width.
+- Styling a `ttk.Progressbar` or a `ttk.Scale` raised `Layout
+  Horizontal.UC...TProgressbar not found`. The generated style now keeps the
+  widget's own style in front of it, orientation and all, so the layout is found.
+- A second `apply()` now adds to the first instead of fighting it: a class the
+  new string names takes the later value, a class it does not name keeps what it
+  had, and the widget and its stored style no longer disagree about what is on it.
+  An empty class string clears the widget, and a breakpoint that stops applying
+  still takes its own classes off.
+- `justify-center` spread its children across the row instead of keeping them
+  together in the middle.
+- Destroying a child of a flex row left the layout as it was: the gap moved onto
+  the child that became first, and a spacer stayed behind. The row now lays itself
+  out again when a child goes.
+- `order-*` was ignored for a child added after the ordered one.
+- A flex class that stopped applying, such as `md:flex md:flex-row` at a narrow
+  width, left the container laying its children out. Losing the class now puts the
+  children back to a plain pack.
+- `md:hover-*` and `md:disabled-*` were applied as plain classes at the
+  breakpoint, so the hover colour became the background. A state under a
+  breakpoint is a state now.
+- Dropping `cursor-*` from a ttk widget left the cursor behind.
+- `underline` and `line-through` were lost in a second Tk root in the same
+  process, because the cached font belonged to the first interpreter.
+
 ### Not added
 
 - Negative margins (`-m-4`, `-space-x-2`). Tk refuses a negative pad, so these stay
