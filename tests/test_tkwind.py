@@ -983,6 +983,49 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class FlexBreakpointTests(unittest.TestCase):
+    """A flex class that stops applying has to stop laying the children out."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_md_flex_gives_the_children_back_when_the_window_narrows(self):
+        row = tk.Frame(self.page)
+        ROOT._uc_width = 800
+        uc.apply(row, "md:flex md:flex-row")
+        row.pack(fill="x")
+        children = []
+        for name in range(2):
+            child = tk.Label(row, text=str(name))
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        self.assertGreater(children[1].winfo_x(), children[0].winfo_x())
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertIsNone(getattr(row, "_tkwind_flex", None))
+        self.assertGreater(children[1].winfo_y(), children[0].winfo_y())
+
+    def test_a_wrapped_row_gives_the_children_back(self):
+        row = tk.Frame(self.page)
+        ROOT._uc_width = 800
+        uc.apply(row, "md:flex md:flex-wrap w-full")
+        row.pack(fill="x")
+        children = []
+        for name in range(3):
+            child = tk.Label(row, text=str(name))
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertIsNone(getattr(row, "_tkwind_flex", None))
+        for child in children:
+            self.assertEqual(child.winfo_manager(), "pack")
+
+
 class FlexOrderTests(unittest.TestCase):
     """order-* has to hold however the children arrived."""
 

@@ -1170,6 +1170,11 @@ def _wrap_layout(container, config, width=None):
 
 def _apply_flex(widget, style):
     fresh = _flex_config(style)
+    if not fresh:
+        config = getattr(widget, "_tkwind_flex", None)
+        if config is not None:
+            # the class is gone, so the container goes back to plain packing
+            _stop_flex(widget, config)
     if fresh:
         config = getattr(widget, "_tkwind_flex", None)
         if config is None:
@@ -1275,6 +1280,35 @@ def _pack_into_flex(widget, parent, style, update=False):
         else:
             tail.pack_forget()
             tail.pack(side=side, expand=True, fill="y" if side == "top" else "x")
+
+
+def _stop_flex(container, config):
+    """Undo flex: drop the spacers and hand the children back to a plain pack.
+
+    A flex container that loses its class, which is what happens when md:flex stops
+    applying, has to stop laying its children out, or the layout stays where the
+    last breakpoint put it.
+    """
+    if _wrapping(config):
+        _stop_wrap(container, config)
+    for child in list(container.winfo_children()):
+        if getattr(child, "_uc_spacer", False):
+            child.destroy()
+            continue
+        if not getattr(child, "_uc_flex_packed", False):
+            continue
+        child._uc_flex_packed = False
+        child._uc_flex_index = None
+        try:
+            if child.winfo_manager() == "place":
+                child.place_forget()
+            elif child.winfo_manager() == "pack":
+                child.pack_forget()
+            # explicit zero padding clears the gap the flex layout put on it
+            child.pack(padx=(0, 0), pady=(0, 0))
+        except tk.TclError:
+            pass
+    container._tkwind_flex = None
 
 
 def _has_order(container):
