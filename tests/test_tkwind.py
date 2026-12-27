@@ -1650,6 +1650,148 @@ class DescribeMarkerTests(unittest.TestCase):
         self.assertIn('A ttk button reading "Save changes".', text)
 
 
+class FakeVoice:
+    """Stands in for NVDA's controller client: it records what it was told to say."""
+
+    def __init__(self):
+        self.said = []
+        self.cancels = 0
+
+    def speak(self, text):
+        self.said.append(text)
+
+    def cancel(self):
+        self.cancels += 1
+
+
+class DescribeSpeechTests(unittest.TestCase):
+    """Speech: a description is spoken when there is a voice, printed when not."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.stop_describe()
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def printed(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ROOT.update()
+        return buffer.getvalue()
+
+    def focus(self, widget):
+        """Pretend the keyboard has arrived on a widget."""
+        previous = uc._has_focus
+        uc._has_focus = lambda candidate: candidate is widget
+        try:
+            uc._speak_on_focus(widget)
+        finally:
+            uc._has_focus = previous
+
+    def test_a_voice_speaks_instead_of_printing(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-slate-900 fg-white describe")
+        label.pack()
+        self.assertEqual(self.printed(), "")
+        self.assertEqual(len(self.voice.said), 1)
+        self.assertIn('A label reading "Monthly report".', self.voice.said[0])
+
+    def test_the_opening_run_says_each_widget_once(self):
+        for name in ("One", "Two"):
+            label = tk.Label(self.page, text=name)
+            uc.apply(label, "bg-white describe")
+            label.pack()
+        self.printed()
+        self.printed()
+        self.assertEqual(len(self.voice.said), 2)
+
+    def test_focus_speaks_a_marked_widget_again(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()   # as if time had passed
+        self.focus(label)
+        self.assertEqual(len(self.voice.said), 2)
+        self.assertEqual(self.voice.cancels, 1)       # the old one is cut off
+
+    def test_focus_does_not_repeat_what_was_just_read(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        self.focus(label)
+        self.assertEqual(len(self.voice.said), 1)
+
+    def test_focus_says_nothing_for_a_widget_without_the_marker(self):
+        label = tk.Label(self.page, text="Not marked")
+        uc.apply(label, "bg-white")
+        label.pack()
+        self.printed()
+        self.focus(label)
+        self.assertEqual(self.voice.said, [])
+
+    def test_speech_off_prints_instead(self):
+        self.assertFalse(uc.describe_speech(False))
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertEqual(self.voice.said, [])
+        self.assertIn('A label reading "Monthly report".', text)
+
+    def test_speech_can_be_turned_back_on(self):
+        uc.describe_speech(False)
+        self.assertTrue(uc.describe_speech(True))
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        self.assertEqual(len(self.voice.said), 1)
+
+    def test_the_switch_reports_whether_there_is_a_voice(self):
+        self.assertTrue(uc.describe_speech())
+        uc.describe_speech(False)
+        self.assertFalse(uc.describe_speech())
+
+    def test_stop_describe_stops_the_focus_speech(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        uc.stop_describe()
+        self.assertIsNone(getattr(label, "_uc_describe_focus_id", None))
+        self.focus(label)
+        self.assertEqual(self.voice.said, [])
+
+    def test_only_marked_widgets_get_a_focus_binding(self):
+        marked = tk.Label(self.page, text="marked")
+        uc.apply(marked, "bg-white describe")
+        plain = tk.Label(self.page, text="plain")
+        uc.apply(plain, "bg-white")
+        self.assertIsNotNone(getattr(marked, "_uc_describe_focus_id", None))
+        self.assertIsNone(getattr(plain, "_uc_describe_focus_id", None))
+
+    def test_a_machine_without_nvda_has_no_voice(self):
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        if os.name == "nt":
+            self.skipTest("a Windows machine may well have NVDA installed")
+        self.assertIsNone(uc._nvda_client())
+        self.assertFalse(uc.describe_speech())
+
+
 class RegressionTests(unittest.TestCase):
     """The parts that were already there and must keep working."""
 
