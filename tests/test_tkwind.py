@@ -1934,7 +1934,14 @@ class DescribeWindowTests(unittest.TestCase):
 
 
 class DescribeKeysTests(unittest.TestCase):
-    """The two keys, and the walk they drive through a window."""
+    """The keys, and the walk they drive through a window."""
+
+    # the sequences a real keypress produces, which Tk matches to the bindings
+    NEXT_KEY = "<Control-Shift-KeyPress-j>"
+    PREV_KEY = "<Control-Shift-KeyPress-k>"
+    WHOLE_WINDOW_KEY = "<Control-Shift-KeyPress-d>"
+    NEXT_KEY_ALSO = "<KeyPress-F8>"
+    PREV_KEY_ALSO = "<Shift-KeyPress-F8>"
 
     def setUp(self):
         uc._DESCRIBE_ON = True
@@ -1985,7 +1992,7 @@ class DescribeKeysTests(unittest.TestCase):
 
     def walk(self, times):
         for _ in range(times):
-            self.press("<KeyPress-F8>")
+            self.press(self.NEXT_KEY)
         return self.voice.said[-1] if self.voice.said else ""
 
     def test_the_three_keys_are_bound_on_the_window(self):
@@ -2020,11 +2027,11 @@ class DescribeKeysTests(unittest.TestCase):
         self.assertIn("percent of the window's width", line)
         self.assertIn("percent of its height", line)
 
-    def test_shift_f8_steps_back(self):
+    def test_ctrl_shift_k_steps_back(self):
         self.walk(2)
         forward_two = self.voice.said[-1]
-        self.press("<KeyPress-F8>")
-        self.press("<Shift-KeyPress-F8>")
+        self.press(self.NEXT_KEY)
+        self.press(self.PREV_KEY)
         self.assertEqual(self.voice.said[-1], forward_two)
 
     def test_the_walk_wraps_round_to_the_first_widget(self):
@@ -2035,14 +2042,14 @@ class DescribeKeysTests(unittest.TestCase):
 
     def test_the_walk_backwards_from_the_top_lands_on_the_last_widget(self):
         last = uc.describe(list(uc._widgets_in(ROOT))[-1]).split(".")[0]
-        self.press("<Shift-KeyPress-F8>")
+        self.press(self.PREV_KEY)
         self.assertIn(last, self.voice.said[-1])
 
     def test_the_walk_leaves_the_real_focus_alone(self):
         self.entry.focus_force()
         ROOT.update()
         for _ in range(3):
-            self.press("<KeyPress-F8>", on=self.entry)
+            self.press(self.NEXT_KEY, on=self.entry)
         self.assertIs(ROOT.focus_get(), self.entry)
         self.assertEqual(len(self.voice.said), 3)
 
@@ -2057,7 +2064,7 @@ class DescribeKeysTests(unittest.TestCase):
 
     def test_describing_the_window_starts_the_walk_again(self):
         self.walk(3)
-        self.press("<Control-Shift-KeyPress-d>")
+        self.press(self.WHOLE_WINDOW_KEY)
         self.assertTrue(self.voice.said[-1].startswith("The window"))
         first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
         self.assertIn(first, self.walk(1))
@@ -2077,8 +2084,37 @@ class DescribeKeysTests(unittest.TestCase):
         uc.stop_describe()
         self.assertEqual(ROOT.bind(uc.WALK_FORWARD_KEY), "")
         self.assertNotIn(ROOT, uc._WALK)
-        self.press("<KeyPress-F8>")
+        self.press(self.NEXT_KEY)
         self.assertEqual(self.voice.said, [])
+
+    def test_the_walk_is_on_the_home_row_letters(self):
+        self.assertEqual(uc.WALK_FORWARD_KEY, "<Control-Shift-J>")
+        self.assertEqual(uc.WALK_BACK_KEY, "<Control-Shift-K>")
+        self.assertEqual(uc.DESCRIBE_WINDOW_KEY, "<Control-Shift-D>")
+
+    def test_f8_still_walks_as_a_second_way(self):
+        first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
+        self.press(self.NEXT_KEY_ALSO)
+        self.assertIn(first, self.voice.said[-1])
+        self.press(self.NEXT_KEY_ALSO)
+        self.press(self.PREV_KEY_ALSO)
+        self.assertIn(first, self.voice.said[-1])
+
+    def test_a_bare_letter_is_not_bound_and_still_types(self):
+        self.assertEqual(ROOT.bind("<KeyPress-j>"), "")
+        self.assertEqual(ROOT.bind("<KeyPress-k>"), "")
+        self.entry.focus_force()
+        ROOT.update()
+        self.entry.event_generate("<KeyPress-j>")
+        ROOT.update()
+        self.assertEqual(self.entry.get(), "j")
+
+    def test_the_walk_key_puts_nothing_into_a_field(self):
+        self.entry.focus_force()
+        ROOT.update()
+        self.press(self.NEXT_KEY, on=self.entry)
+        self.assertEqual(self.entry.get(), "")
+        self.assertEqual(len(self.voice.said), 1)
 
 
 class DescribeOpeningTests(unittest.TestCase):
