@@ -2272,6 +2272,62 @@ class DescribeOpeningTests(unittest.TestCase):
         self.assertEqual(len(self.voice.said), 2 + 2 * widgets)
 
 
+class DescribeFocusTests(unittest.TestCase):
+    """The opening run takes the keyboard, so a script started from a console is heard."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+        self.other = tk.Toplevel(ROOT)
+        self.other.geometry("200x100+0+0")
+        ROOT.update()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        try:
+            self.other.destroy()
+        except tk.TclError:
+            pass
+
+    def keyboard_elsewhere(self):
+        """As when the terminal still holds the keyboard while the window opens."""
+        self.other.focus_force()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), self.other)
+
+    def test_the_opening_run_takes_the_keyboard(self):
+        self.keyboard_elsewhere()
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), ROOT)
+
+    def test_a_window_without_the_marker_leaves_the_keyboard_alone(self):
+        self.keyboard_elsewhere()
+        label = tk.Label(self.page, text="plain")
+        uc.apply(label, "bg-white")
+        label.pack()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), self.other)
+
+
 class RegressionTests(unittest.TestCase):
     """The parts that were already there and must keep working."""
 
