@@ -1214,6 +1214,10 @@ def _apply_flex(widget, style):
     if widget.winfo_manager():
         return
     _pack_into_flex(widget, parent, style)
+    if _has_order(widget.master):
+        # a new child lands at the end of the row, which is the wrong place when
+        # something already in it carries an order-*
+        _rebuild_flex(widget.master, parent)
 
 
 # A flex child packs itself once, then updates its own options in place
@@ -1271,6 +1275,12 @@ def _pack_into_flex(widget, parent, style, update=False):
         else:
             tail.pack_forget()
             tail.pack(side=side, expand=True, fill="y" if side == "top" else "x")
+
+
+def _has_order(container):
+    return any(getattr(child, "_uc_order", None) is not None
+               for child in container.winfo_children()
+               if getattr(child, "_uc_flex_packed", False))
 
 
 # A child that goes away leaves a gap in the row it was in: the gap it carried

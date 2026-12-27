@@ -983,6 +983,35 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class FlexOrderTests(unittest.TestCase):
+    """order-* has to hold however the children arrived."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_order_last_survives_a_sibling_added_afterwards(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row")
+        row.pack(fill="x")
+        first = tk.Label(row, text="1")
+        uc.apply(first, "order-last bg-white")
+        second = tk.Label(row, text="2")
+        uc.apply(second, "bg-white")
+        ROOT.update()
+        self.assertGreater(first.winfo_x(), second.winfo_x())
+
+    def test_order_first_survives_a_sibling_added_afterwards(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row")
+        row.pack(fill="x")
+        first = tk.Label(row, text="1")
+        uc.apply(first, "bg-white")
+        second = tk.Label(row, text="2")
+        uc.apply(second, "order-first bg-white")
+        ROOT.update()
+        self.assertLess(second.winfo_x(), first.winfo_x())
+
+
 class FlexDestroyTests(unittest.TestCase):
     """What a row looks like after one of its children goes away."""
 
