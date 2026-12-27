@@ -2419,7 +2419,7 @@ def _size_sentence(widget):
         return None
     if width <= 1 or height <= 1:
         return None
-    return "It is %d by %d pixels." % (width, height)
+    return "It is %s." % _pixel_words(width, height)
 
 
 def _background_sentence(widget, style):
@@ -2869,6 +2869,11 @@ def _shown_text(widget):
     return 'reading "%s"%s' % (text, ending)
 
 
+def _pixel_words(width, height):
+    """'480 by 320 pixels', and '480 by 1 pixel' where the height is a single pixel."""
+    return "%d by %d pixel%s" % (width, height, "" if height == 1 else "s")
+
+
 def _percent_words(part, whole):
     """How much of the window one side of a widget takes, in words."""
     if whole <= 0:
@@ -2934,7 +2939,7 @@ def _window_sentence(window):
         sentence += ' "%s"' % title
     width, height = window.winfo_width(), window.winfo_height()
     if width > 1 and height > 1:
-        sentence += ", %d by %d pixels" % (width, height)
+        sentence += ", %s" % _pixel_words(width, height)
     count = len(list(_widgets_in(window)))
     if count:
         sentence += ", holding %d widget%s" % (count, "" if count == 1 else "s")
@@ -2946,8 +2951,9 @@ def _place_sentence(window, widget):
     sentence = _identity_words(widget)
     if sentence.endswith("."):
         sentence = sentence[:-1]
-    sentence += ", %d by %d pixels, %s" % (
-        widget.winfo_width(), widget.winfo_height(), _share_clause(window, widget))
+    sentence += ", %s, %s" % (
+        _pixel_words(widget.winfo_width(), widget.winfo_height()),
+        _share_clause(window, widget))
     return sentence + "."
 
 
