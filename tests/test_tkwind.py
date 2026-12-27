@@ -983,6 +983,45 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class FlexJustifyTests(unittest.TestCase):
+    """Where justify-* puts the children of a row."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def row(self, classes, count=2):
+        row = tk.Frame(self.page)
+        uc.apply(row, classes)
+        row.pack(fill="x")
+        children = []
+        for name in range(count):
+            child = tk.Label(row, text=str(name))
+            uc.apply(child, "bg-white")
+            children.append(child)
+        ROOT.update()
+        return row, children
+
+    def test_justify_center_keeps_the_children_together(self):
+        row, children = self.row("flex flex-row justify-center w-full")
+        self.assertEqual(children[1].winfo_x(),
+                         children[0].winfo_x() + children[0].winfo_width())
+        left = children[0].winfo_x()
+        right = row.winfo_width() - (children[-1].winfo_x() + children[-1].winfo_width())
+        self.assertLessEqual(abs(left - right), 2)
+
+    def test_justify_end_pushes_them_to_the_far_edge(self):
+        row, children = self.row("flex flex-row justify-end w-full")
+        right = row.winfo_width() - (children[-1].winfo_x() + children[-1].winfo_width())
+        self.assertLessEqual(right, 2)
+
+    def test_justify_between_spreads_the_children(self):
+        row, children = self.row("flex flex-row justify-between w-full", count=3)
+        self.assertLessEqual(children[0].winfo_x(), 2)
+        right = row.winfo_width() - (children[-1].winfo_x() + children[-1].winfo_width())
+        self.assertLessEqual(right, 2)
+        self.assertGreater(children[1].winfo_x(), children[0].winfo_width() + 10)
+
+
 class RestyleTests(unittest.TestCase):
     """A second class string adds to the first, it does not replace it."""
 

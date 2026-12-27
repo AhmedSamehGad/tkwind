@@ -1225,7 +1225,9 @@ def _pack_into_flex(widget, parent, style, update=False):
     if not update:
         if justify == "end" and index == 0:
             _spacer(widget.master, parent, side)
-        elif justify == "center":
+        elif justify == "center" and index == 0:
+            # one spacer in front and the tail spacer behind, so the children stay
+            # together in the middle; a spacer per child would spread them out
             _spacer(widget.master, parent, side)
         elif justify == "between" and index > 0:
             _spacer(widget.master, parent, side)
