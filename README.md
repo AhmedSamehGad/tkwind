@@ -312,22 +312,34 @@ save = ttk.Button(card, text="Save changes")
 uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg describe")
 ```
 
-Nothing else in the application calls anything. The window opens, and the window itself is read
-out first, then every marked widget in it, one after another, the top of the screen first. On
-Windows with NVDA installed it is spoken; anywhere else it is printed:
+Nothing else in the application calls anything. The window opens and is read out in two phases.
+First its shape: the window itself, then one short line for each widget in layout order, so the
+whole window arrives quickly. Then, straight after, the detail: each widget in full, one after
+another, the same words the walk gives for it. On Windows with NVDA installed it is spoken;
+anywhere else it is printed:
 
 ```
-A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep blue.
-Text white. Text at 14 pixels, bold. Padding of 16 pixels on the left and right and 8 pixels
-above and below. Rounded corners, 8 pixel radius. When the pointer is over it, the background
-becomes blue-700, a dark blue. When it has keyboard focus, the background becomes blue-800, a
-very dark blue. Styled by bg-blue-600 fg-white text-sm font-bold px-4 py-2 rounded-lg
-hover-bg-blue-700 focus-bg-blue-800.
+The window "Monthly report", 480 by 320 pixels, holding 5 widgets.
+A frame, in the middle.
+A label reading "Monthly report", across the top.
+A text field, in the middle.
+A ttk button reading "Save changes", down the left side.
+Now the details, one widget at a time.
+A frame. It is 480 by 320 pixels. Background slate-100, a very light grey-blue. 24 pixels of
+padding on all sides. Styled by bg-slate-100 p-6. It takes 100 percent of the window's width and
+100 percent of its height, in the middle.
+... and then the same in full for the label, the text field and the button.
 ```
+
+Every widget in the window is read, not only the marked ones: the marker says "read this window
+out", and a widget that cannot take the keyboard, such as a Label, belongs in the picture as much
+as the rest. Any of the three keys below stops the run at once, so a big window cannot talk for
+minutes on end. The opening happens once per window, and a widget whose line has just been spoken is
+not repeated when the keyboard lands on it straight afterwards.
 
 Marked widgets are found wherever they are: inside frames and nested containers, `tk` and `ttk`
-alike. The word paints nothing and changes no layout; it only says "read this one out". An
-application with no marked widget prints nothing at all.
+alike. The word paints nothing and changes no layout. An application with no marked widget prints
+nothing at all.
 
 `uc.stop_describe()` takes the marker off every widget that carried it and stops the reading, so
 the application behaves as if the word had never been written. `uc.undescribe()` is the same
@@ -350,9 +362,8 @@ voice can be reached.
 
 Three keys work on any window that has a marked widget in it:
 
-- **Ctrl+Shift+D** describes the whole window: the window itself with its title and size, then
-  every widget inside it in layout order, each with what it is, the text it shows, its own size,
-  how much of the window's width and height it takes, and where it sits.
+- **Ctrl+Shift+D** reads the whole window again, in the same two phases as the opening: the shape
+  of the window first, then every widget in full, and the walk starts again from the top.
 - **Ctrl+Shift+J** and **Ctrl+Shift+K** walk the window one widget at a time, forwards and back,
   reading each one as it lands on it. J and K sit next to each other on the home row and J carries
   the physical bump, so they are found without looking and without leaving the keyboard. The walk
@@ -361,6 +372,12 @@ Three keys work on any window that has a marked widget in it:
   when the walk starts so pressing the key again goes on through the same widgets, and it starts
   again from the top once the window has been described.
 - **F8** and **Shift+F8** walk it the same way, for anyone used to them.
+
+Any of the three stops the opening run wherever it has got to: the rest of the queued lines are
+cut, and the key does what it says. After an interruption the walk is at the top, so the next
+Ctrl+Shift+J gives the first widget and Ctrl+Shift+K the last. The controller NVDA exposes has no
+way to say which line is being spoken, so the run cannot know how far it got; the walk starting
+from the top is the one place it can pick up from.
 
 A bare letter is never bound: a plain J would be typed into an Entry and lost before the
 application could see it, and the walk would swallow the key from anyone typing.

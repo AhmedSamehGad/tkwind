@@ -8,11 +8,11 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 ### Added
 
 - **The `describe` marker**: the word in a class string, `uc.apply(save, "bg-blue-600 describe")`,
-  marks a widget, and when the window opens the window itself is read out and then every marked
-  widget in it, top of the screen first. No print call is needed in the application, marked
-  widgets inside frames and nested containers are found, and both `tk` and `ttk` widgets work. The
-  word paints nothing and changes no layout, and an application with no marked widget reads
-  nothing at all.
+  marks a widget, and when the window opens the window is read out in two phases: its shape first
+  (the window itself, then one short line for each widget in layout order), and then each widget
+  in full, one after another. No print call is needed in the application, marked widgets inside
+  frames and nested containers are found, and both `tk` and `ttk` widgets work. The word paints
+  nothing and changes no layout, and an application with no marked widget reads nothing at all.
 - **`describe(widget)`**: what a widget looks like, in words. A colour is named and then described
   (`slate-500, a mid grey-blue`), a size carries its unit, padding says which sides it is on, and
   every state the widget has says what changes in it. `lines=True` returns the sentences as a
@@ -29,14 +29,15 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   before, and nothing else changes.
 - **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
   by default wherever a voice can be reached.
-- **Three keys** on every window that has a marked widget: **Ctrl+Shift+D** describes the whole
-  window, and **Ctrl+Shift+J** / **Ctrl+Shift+K** walk it one widget at a time, forwards and back,
-  reading each as it lands on it, including widgets that cannot take the keyboard. The walk never
-  moves the real focus, keeps its list while it is used, and starts again from the top after the
-  window has been described. J and K are under the hand on the home row; F8 and Shift+F8 walk it
+- **Three keys** on every window that has a marked widget: **Ctrl+Shift+D** reads the whole window
+  again in the same two phases as the opening, and **Ctrl+Shift+J** / **Ctrl+Shift+K** walk it one
+  widget at a time, forwards and back, reading each as it lands on it, including widgets that
+  cannot take the keyboard. The walk never moves the real focus, keeps its list while it is used,
+  and starts again from the top after the window has been described. J and K are under the hand on the home row; F8 and Shift+F8 walk it
   the same way for anyone used to them. A bare letter is never bound, since it would be typed into
   an Entry and lost. Ctrl+Tab was the obvious choice for the walk and was left alone because
-  ttk's Notebook cycles its tabs with it.
+  ttk's Notebook cycles its tabs with it. Any of the keys stops the opening run where it has got
+  to, cutting the rest of the queued lines, and the walk starts again from the top.
 - **`stop_describe()`** takes the marker off every widget that carried it, unbinds the keys and
   stops the reading, so the application behaves as if the class had never been there.
   `undescribe()` is an alias.
@@ -49,9 +50,11 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 
 - The opening run lost the first widgets: it queued the descriptions behind NVDA's own
   announcement of the new window, so the opening ones were cut off. It now waits for the window to
-  settle, cancels once, and queues the descriptions in order with nothing cancelled in between.
-  A marked widget that cannot take the keyboard, such as a Label, is read in the opening run like
-  any other.
+  settle, cancels once, and queues the lines in order with nothing cancelled in between.
+- The opening run only ever read the widgets that carried the marker, so a window's other widgets
+  never arrived unless the keyboard happened to reach them. It now reads the whole window, the
+  shape first and then every widget in full, and a widget that cannot take the keyboard, such as a
+  Label, is in it like any other.
 - A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a widget that
   was both hovered and disabled lost them. Both variants carry them now.
 

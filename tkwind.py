@@ -2716,6 +2716,10 @@ def describe_classes(classes, lines=False):
 # How long the window is left to settle before it is read out on opening
 OPENING_DELAY_MS = 600
 
+# What is said between the shape of the window and the detail of each widget, so
+# the two phases can be told apart by ear
+DETAIL_BRIDGE = "Now the details, one widget at a time."
+
 # The whole window, and the walk through it one widget at a time. The walk sits
 # on J and K: they are next to each other on the home row, J carries the physical
 # bump, and both are under the hand without looking. Ctrl+Tab is taken by ttk's
@@ -2789,12 +2793,14 @@ def _schedule_describe(root):
 
 
 def _print_marked(root):
-    """Read the window out: the window itself, then every marked widget in it.
+    """Read the window out in two phases: its shape first, then each widget in full.
 
-    Every marked widget is read, whether or not it can take the keyboard: a Label
-    never gets focus, and it still belongs in the picture. The voice is cancelled
-    once, at the start, and the descriptions are then queued in order with
-    nothing cancelled in between, so none of them is lost.
+    Every widget in the window is read, whether or not it can take the keyboard: a
+    Label never gets focus, and it still belongs in the picture. The voice is
+    cancelled once, at the start, and the lines are then queued in order with
+    nothing cancelled in between, so none of them is lost. Any of the describe
+    keys cancels what is left of the run and does what that key says, so a big
+    window cannot talk at him for minutes.
     """
     _DESCRIBE_PENDING.pop(root, None)
     if root in _DESCRIBE_PRINTED:
@@ -2804,14 +2810,40 @@ def _print_marked(root):
         root.update_idletasks()
     except tk.TclError:
         return
-    widgets = list(_marked_in(root))
-    lines = [_window_sentence(root)] + [describe(widget) for widget in widgets]
-    _read_out(lines, widgets)
+    widgets = [widget for widget in _widgets_in(root) if _alive(widget)]
+    lines, spoken = _opening_lines(root, widgets)
+    _read_out(lines, spoken)
     _restart_walk(root)
 
 
-def _read_out(lines, widgets=()):
-    """Say these lines out loud, or print them when there is no voice to say them."""
+def _opening_lines(window, widgets):
+    """The two phases of the opening run, and the widget each line is about.
+
+    Phase one is short: the window itself, then one line for each widget in layout
+    order, so the shape of the window arrives quickly. Phase two is the full
+    description of each widget, the same text the walk gives for it. `spoken` runs
+    parallel to the lines: the widget each line describes, or None for a line
+    about the window itself.
+    """
+    lines = [_window_sentence(window)]
+    spoken = [None]
+    for widget in widgets:
+        lines.append(_overview_sentence(window, widget))
+        spoken.append(widget)
+    lines.append(DETAIL_BRIDGE)
+    spoken.append(None)
+    for widget in widgets:
+        lines.append(_detail_sentence(window, widget))
+        spoken.append(widget)
+    return lines, spoken
+
+
+def _read_out(lines, spoken=()):
+    """Say these lines out loud, or print them when there is no voice to say them.
+
+    A widget whose line has just been queued is marked as read, so the keyboard
+    landing on it straight afterwards does not say the same thing again.
+    """
     voice = _voice()
     if voice is None:
         for index, line in enumerate(lines):
@@ -2822,24 +2854,10 @@ def _read_out(lines, widgets=()):
     voice.cancel()
     now = time.monotonic()
     for index, line in enumerate(lines):
-        if index:
-            # the widget that line described has just been read out
-            _SPOKEN_AT[widgets[index - 1]] = now
+        widget = spoken[index] if index < len(spoken) else None
+        if widget is not None:
+            _SPOKEN_AT[widget] = now
         voice.speak(line)
-
-
-def _marked_in(widget):
-    """Every marked widget at or under this one, in the order it sits on screen."""
-    if widget in _MARKED:
-        yield widget
-    try:
-        children = widget.winfo_children()
-    except tk.TclError:
-        return
-    for child in children:
-        if _is_overlay(child):
-            continue
-        yield from _marked_in(child)
 
 
 def _widgets_in(window):
@@ -2932,6 +2950,19 @@ def _share_clause(window, widget):
 def _share_sentence(window, widget):
     clause = _share_clause(window, widget)
     return clause[:1].upper() + clause[1:] + "."
+
+
+def _overview_sentence(window, widget):
+    """One short line for the shape of the window: what the widget is, and where."""
+    words = _identity_words(widget)
+    if words.endswith("."):
+        words = words[:-1]
+    return "%s, %s." % (words, _position_words(window, widget))
+
+
+def _detail_sentence(window, widget):
+    """One widget in full, with its share of the window: the text the walk gives."""
+    return describe(widget) + " " + _share_sentence(window, widget)
 
 
 def _window_sentence(window):
@@ -3027,8 +3058,15 @@ def _unbind_describe_keys(root):
 
 
 def _read_window(root):
-    """Read the whole window out, from whichever widget has the keyboard."""
-    _read_out([describe_window(_focus_window() or root)])
+    """Read the whole window out again, in the same two phases as the opening.
+
+    The shape of the window comes first and then each widget in full, exactly as
+    it does when the window opens, and the walk starts again from the top.
+    """
+    window = _focus_window() or root
+    widgets = [widget for widget in _widgets_in(window) if _alive(widget)]
+    lines, spoken = _opening_lines(window, widgets)
+    _read_out(lines, spoken)
     _restart_walk(root)
 
 
@@ -3059,7 +3097,7 @@ def _walk(root, step):
     else:
         state["index"] = (state["index"] + step) % len(widgets)
     widget = widgets[state["index"]]
-    _read_out([describe(widget) + " " + _share_sentence(state["window"], widget)])
+    _read_out([_detail_sentence(state["window"], widget)], [widget])
 
 
 def _alive(widget):
@@ -3290,6 +3328,10 @@ def stop_describe():
         _DESCRIBE_PRINTED.discard(root)
         _unbind_describe(root)
         _unbind_describe_keys(root)
+    voice = _nvda_client()
+    if voice is not None:
+        # a run that is still being spoken is cut, so nothing is left talking
+        voice.cancel()
 
 
 def _unbind_describe(root):
