@@ -1653,9 +1653,13 @@ class DescribeMarkerTests(unittest.TestCase):
 class FakeVoice:
     """Stands in for NVDA's controller client: it records what it was told to say."""
 
-    def __init__(self):
+    def __init__(self, running=True):
         self.said = []
         self.cancels = 0
+        self.is_running = running
+
+    def running(self):
+        return self.is_running
 
     def speak(self, text):
         self.said.append(text)
@@ -1783,6 +1787,16 @@ class DescribeSpeechTests(unittest.TestCase):
         uc.apply(plain, "bg-white")
         self.assertIsNotNone(getattr(marked, "_uc_describe_focus_id", None))
         self.assertIsNone(getattr(plain, "_uc_describe_focus_id", None))
+
+    def test_a_client_with_nvda_closed_prints_instead(self):
+        uc._SPEECH = FakeVoice(running=False)
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertEqual(uc._SPEECH.said, [])
+        self.assertIn('A label reading "Monthly report".', text)
+        self.assertFalse(uc.describe_speech())
 
     def test_a_machine_without_nvda_has_no_voice(self):
         uc._SPEECH = uc._SPEECH_UNTRIED
