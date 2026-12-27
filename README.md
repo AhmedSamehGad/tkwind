@@ -146,9 +146,11 @@ which is Tailwind's default border colour.
 widget's actual corners, on the same scale as the spacing utilities, and a text widget's
 padding is raised to match. See [Rounded corners](#rounded-corners) for how.
 
-**States** - prefix any utility with `hover-` or `disabled-`, written either `hover-bg-blue-700`
-or `hover:bg-blue-700`. Hover works on `tk` and `ttk` widgets. `disabled-*` goes through the
-ttk style's own state map, so it applies to `ttk` widgets and not to classic `tk` ones.
+**States** - prefix any utility with `hover-`, `focus-` or `disabled-`, written either
+`hover-bg-blue-700` or `hover:bg-blue-700`. Hover and focus work on `tk` and `ttk` widgets,
+and the two stack: a focused button the pointer is over shows the hover colours on top of the
+focus ones. `disabled-*` goes through the ttk style's own state map, so it applies to `ttk`
+widgets and not to classic `tk` ones.
 
 **Other** - `underline`, `line-through`, `truncate`, `leading-*` (a `tk.Text` only),
 `cursor-*`, `ring-*` (Tk's highlight ring), `shadow-*` (a bevel, not a real shadow) and
@@ -299,6 +301,43 @@ uc.apply(button, "bg-[#1da1f2] text-[15] px-[1.5rem] rounded-[6] border-[3]")
 
 Numbers are pixels and the `px` and `rem` suffixes are understood. Colours can be `#rgb`,
 `#rrggbb`, or any X11 colour name Tk knows.
+
+## Describing a widget
+
+`describe(widget)` says what a widget looks like, in sentences written to be listened to
+rather than read:
+
+```python
+>>> save = ttk.Button(card, text="Save changes")
+>>> uc.apply(save, "bg-blue-600 fg-white text-sm font-bold px-4 py-2 rounded-lg "
+...                "hover-bg-blue-700 focus-bg-blue-800")
+>>> print(uc.describe(save))
+A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep
+blue. Text white. Text at 14 pixels, bold. Padding of 16 pixels on the left and right and 8
+pixels above and below. Rounded corners, 8 pixel radius. When the pointer is over it, the
+background becomes blue-700, a dark blue. When it has keyboard focus, the background becomes
+blue-800, a very dark blue. Styled by bg-blue-600 fg-white text-sm font-bold px-4 py-2
+rounded-lg hover-bg-blue-700 focus-bg-blue-800.
+```
+
+Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`.
+A colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`
+reads as `#1da1f2, a bright sky blue`. Sizes carry their unit, padding says which sides it is
+on, and every state the widget has says what changes in it. A limit that would otherwise
+mislead is said out loud: a `ring-*` on a `ttk` widget is reported as a ring that widget does
+not draw.
+
+`describe(widget, lines=True)` returns the same sentences as a list, one per line, which is
+easier to step through with a screen reader. `describe_classes("bg-white p-4")` describes a
+class string without building a widget, so it works on a machine with no display.
+
+`describe_test.py` at the root of the repository is a runnable example. It builds a window
+with a few differently styled widgets, prints each description and closes, with nothing to
+click:
+
+```
+python describe_test.py
+```
 
 ## What tkwind does not do
 

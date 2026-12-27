@@ -7,10 +7,14 @@ Tailwind-style utility classes for Tkinter.
 rounded-* paints real rounded corners: four corner masks over the widget, drawn as
 antialiased images when Pillow is installed and as Canvas items when it is not.
 See README.md for the full explanation.
+
+describe(widget) says what a widget looks like in words, so a screen reader can
+read a window back to the person who built it.
 """
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import json
 import math
@@ -291,7 +295,7 @@ class UnknownUtility(ValueError):
 
 
 # Parser: class string in, one merged style dict out
-_STATES = ("hover", "disabled")
+_STATES = ("hover", "focus", "disabled")
 
 # Longest prefix first, so px- is not swallowed by p-
 _PADDING = (("px-", "x"), ("py-", "y"), ("pt-", "y"), ("pb-", "y"),
@@ -1808,6 +1812,117 @@ def _pointer_inside(widget):
         return False
 
 
+# States: hover while the pointer is over the widget, focus while it holds the
+# keyboard. A state class changes the look and nothing else, and the two stack:
+# a focused button that is hovered shows the focus colours with the hover ones
+# on top of them, so hover is applied last.
+_LIVE_STATES = ("focus", "hover")
+
+
+def _states_on(widget):
+    return getattr(widget, "_uc_on", ())
+
+
+def _state_style(widget):
+    """The resolved style with every state that is on right now folded in."""
+    style = getattr(widget, "_uc_resolved", None) or {}
+    merged = _merge(style, {})
+    states = style.get("states") or {}
+    for name in _LIVE_STATES:
+        if name in _states_on(widget):
+            merged.update(states.get(name) or {})
+    return merged, states
+
+
+def _state_tag(widget):
+    """A short tag naming the states that are on: '', 'h', 'f' or 'hf'."""
+    return "".join(name[0] for name in _LIVE_STATES if name in _states_on(widget))
+
+
+def _set_state(widget, name, on):
+    """Turn one state on or off and paint the widget as it looks now."""
+    active = set(_states_on(widget))
+    if on == (name in active):
+        return
+    if on:
+        active.add(name)
+    else:
+        active.discard(name)
+    widget._uc_on = active
+    _show_state(widget)
+
+
+def _show_state(widget):
+    """Paint the widget as its base style plus the states that are on."""
+    style, states = _state_style(widget)
+    if not style:
+        return
+    if isinstance(widget, ttk.Widget):
+        widget.configure(style=_ttk_style(widget, style, variant=_state_tag(widget),
+                                          states=states))
+    else:
+        _tk_configure(widget, style)
+    _apply_round(widget, style)
+
+
+def _bind_states(widget, style):
+    """Bind hover and focus where the style has them, drop them where it has not."""
+    states = style.get("states") or {}
+    if states.get("hover"):
+        _bind_hover(widget,
+                    lambda: _set_state(widget, "hover", True),
+                    lambda: _set_state(widget, "hover", False))
+    else:
+        _clear_hover(widget)
+    if states.get("focus"):
+        _bind_focus(widget,
+                    lambda: _set_state(widget, "focus", True),
+                    lambda: _set_state(widget, "focus", False))
+    else:
+        _clear_focus(widget)
+
+
+# Tk sends FocusIn to a widget's parents as well as to the widget itself, so the
+# widget that really holds the keyboard is the one to ask.
+def _has_focus(widget):
+    try:
+        return widget.focus_get() is widget
+    except (tk.TclError, KeyError):
+        return False
+
+
+def _focus_enter(widget):
+    actions = getattr(widget, "_uc_focus", None)
+    if actions and _has_focus(widget):
+        actions[0]()
+
+
+def _focus_leave(widget):
+    actions = getattr(widget, "_uc_focus", None)
+    if actions and not _has_focus(widget):
+        actions[1]()
+
+
+def _bind_focus(widget, on_enter, on_leave):
+    widget._uc_focus = (on_enter, on_leave)
+    old = getattr(widget, "_uc_focus_ids", ())
+    if old:
+        widget.unbind("<FocusIn>", old[0])
+        widget.unbind("<FocusOut>", old[1])
+    enter_id = widget.bind("<FocusIn>", lambda _e: _focus_enter(widget), add="+")
+    leave_id = widget.bind("<FocusOut>", lambda _e: _focus_leave(widget), add="+")
+    widget._uc_focus_ids = (enter_id, leave_id)
+
+
+def _clear_focus(widget):
+    widget._uc_focus = None
+    old = getattr(widget, "_uc_focus_ids", ())
+    if old:
+        widget.unbind("<FocusIn>", old[0])
+        widget.unbind("<FocusOut>", old[1])
+        widget._uc_focus_ids = ()
+
+
 def _forward_click(widget, event, sequence):
     """A click on a corner belongs to the widget underneath it."""
     if event is None:
@@ -2044,6 +2159,9 @@ def _apply_style(widget, style, reset=False):
     _apply_flex(widget, style)
     _apply_spacing(widget, style)
     _apply_round(widget, style)
+    if _states_on(widget):
+        # A state that was on when the classes changed is painted again
+        _show_state(widget)
 
 
 def apply(widget, classes="", **overrides):
@@ -2082,6 +2200,494 @@ def apply(widget, classes="", **overrides):
     # breakpoint has just dropped goes back to the value it had before tkwind
     _apply_style(widget, resolved, reset=True)
     return resolved
+
+
+# --- describe: what a widget looks like, in words ---------------------------
+#
+# A blind developer should be able to hear a screen. describe() turns the style a
+# widget is carrying into sentences: a colour is named and then described, a size
+# carries its unit, and every state says what changes in it. It never reads a hex
+# code out on its own.
+
+# The theme's colour families, in words
+_FAMILY_WORDS = {
+    "slate": "grey-blue", "gray": "grey", "zinc": "cool grey", "neutral": "grey",
+    "stone": "warm grey", "red": "red", "orange": "orange", "amber": "amber",
+    "yellow": "yellow", "lime": "lime green", "green": "green",
+    "emerald": "emerald green", "teal": "teal", "cyan": "cyan", "sky": "sky blue",
+    "blue": "blue", "indigo": "indigo", "violet": "violet", "purple": "purple",
+    "fuchsia": "fuchsia", "pink": "pink", "rose": "rose",
+}
+
+# How light a shade of a family is, in words
+_SHADE_WORDS = {
+    50: "very light", 100: "very light", 200: "light", 300: "light",
+    400: "medium", 500: "mid", 600: "deep", 700: "dark", 800: "very dark",
+    900: "very dark", 950: "near-black",
+}
+
+# Hues by degree, for a colour that is not one of the theme's
+_HUE_WORDS = (
+    (15, "red"), (40, "orange"), (65, "yellow"), (95, "lime green"),
+    (150, "green"), (175, "teal"), (195, "cyan"), (220, "sky blue"),
+    (265, "blue"), (290, "indigo"), (320, "violet"), (345, "magenta"),
+    (361, "red"),
+)
+
+# Tk cursor names, in words
+_CURSOR_WORDS = {
+    "hand2": "a hand", "arrow": "an arrow", "xterm": "a text bar",
+    "watch": "a watch", "fleur": "a four-way arrow", "crosshair": "a crosshair",
+    "X_cursor": "a cross", "question_arrow": "a question mark", "none": "nothing",
+}
+
+# What a widget is called out loud
+_WIDGET_WORDS = {
+    "Button": "button", "Label": "label", "Frame": "frame", "Canvas": "canvas",
+    "Entry": "text field", "Text": "text box", "Listbox": "list",
+    "Toplevel": "window", "Checkbutton": "checkbox", "Radiobutton": "radio button",
+    "Menubutton": "menu button", "Scale": "slider", "Scrollbar": "scrollbar",
+    "Spinbox": "spin box", "Message": "text block",
+    "TButton": "button", "TLabel": "label", "TFrame": "frame", "TEntry": "text field",
+    "TCombobox": "drop-down list", "TNotebook": "tabbed panel",
+    "TTreeview": "tree view", "TProgressbar": "progress bar", "TScale": "slider",
+    "TCheckbutton": "checkbox", "TRadiobutton": "radio button",
+    "TScrollbar": "scrollbar", "TSpinbox": "spin box", "TLabelFrame": "group box",
+    "TPanedwindow": "split panel", "TSeparator": "divider",
+}
+
+# The four sides of a box, in the order the padding and margin classes set them
+_SIDE_NAMES = ("top", "right", "bottom", "left")
+
+_ALIGN_WORDS = {"w": "on the left", "center": "in the middle", "e": "on the right"}
+
+_JUSTIFY_WORDS = {
+    "start": "packed to the start", "center": "centred", "end": "packed to the end",
+    "between": "spread out to the edges",
+}
+
+# How each state is announced, and what its classes change
+_STATE_OPENERS = {
+    "hover": "When the pointer is over it",
+    "focus": "When it has keyboard focus",
+    "disabled": "When it is disabled",
+}
+
+_COLOUR_INDEX = None
+
+
+def _colour_index():
+    """Every colour in the theme, keyed by hex, as (name, words)."""
+    global _COLOUR_INDEX
+    if _COLOUR_INDEX is None:
+        index = {}
+        for family, value in THEME["colors"].items():
+            if isinstance(value, dict):
+                for shade, hexv in value.items():
+                    words = "%s %s" % (_SHADE_WORDS.get(shade, "mid"),
+                                       _FAMILY_WORDS.get(family, family))
+                    index.setdefault(hexv.lower(), ("%s-%s" % (family, shade), words))
+            elif isinstance(value, str) and value.startswith("#"):
+                index.setdefault(value.lower(), (family, family))
+        _COLOUR_INDEX = index
+    return _COLOUR_INDEX
+
+
+def _join(pieces):
+    """'a', 'a and b', 'a, b and c'."""
+    pieces = [piece for piece in pieces if piece]
+    if len(pieces) < 2:
+        return pieces[0] if pieces else ""
+    return ", ".join(pieces[:-1]) + " and " + pieces[-1]
+
+
+def _article(words):
+    return ("an " if words[:1].lower() in "aeiou" else "a ") + words
+
+
+def _lightness_words(lightness):
+    if lightness < 0.25:
+        return "very dark"
+    if lightness < 0.42:
+        return "dark"
+    if lightness < 0.58:
+        return "mid"
+    if lightness < 0.72:
+        return "light"
+    if lightness < 0.88:
+        return "very light"
+    return "pale"
+
+
+def _words_for_hex(hexv):
+    """Words for any #rrggbb: 'mid grey-blue', 'bright blue', 'dark grey'."""
+    try:
+        red, green, blue = (int(hexv[start:start + 2], 16) / 255
+                            for start in (1, 3, 5))
+    except (ValueError, TypeError):
+        return ""
+    hue, lightness, saturation = colorsys.rgb_to_hls(red, green, blue)
+    if lightness < 0.07:
+        return "near-black"
+    if lightness > 0.96:
+        return "near-white"
+    shade = _lightness_words(lightness)
+    if saturation < 0.08:
+        return shade + " grey"
+    word = next(name for limit, name in _HUE_WORDS if hue * 360 <= limit)
+    if saturation > 0.8 and 0.35 < lightness < 0.7:
+        return "bright " + word
+    if saturation < 0.3:
+        word = "muted " + word
+    return shade + " " + word
+
+
+def _colour_phrase(widget, colour):
+    """A colour as a name and then as words: 'slate-500, a mid grey-blue'."""
+    if not colour:
+        return ""
+    text = str(colour)
+    if text == "transparent":
+        return "transparent, so whatever is behind it shows through"
+    hexv = str(_rgb(widget, text) if widget is not None else text).lower()
+    name, words = _colour_index().get(hexv, (None, None))
+    if name is None:
+        if not hexv.startswith("#"):
+            return text
+        name, words = hexv, _words_for_hex(hexv)
+    if not words or words == name:
+        return name
+    if not words.startswith(("a ", "an ")):
+        words = _article(words)
+    return "%s, %s" % (name, words)
+
+
+def _side_phrase(sides):
+    """'on all sides', 'on the left and right', 'above and below', 'on the top'."""
+    sides = set(sides)
+    if sides == set(_SIDE_NAMES):
+        return "on all sides"
+    if sides == {"left", "right"}:
+        return "on the left and right"
+    if sides == {"top", "bottom"}:
+        return "above and below"
+    if len(sides) == 1:
+        side = sides.pop()
+        return {"top": "above", "bottom": "below"}.get(side, "on the " + side)
+    named = [side for side in _SIDE_NAMES if side in sides]
+    return "on the " + _join(named)
+
+
+def _widget_words(widget):
+    """'ttk button', 'label', 'frame'."""
+    name = widget.winfo_class()
+    word = _WIDGET_WORDS.get(name, name.lower())
+    return "ttk " + word if isinstance(widget, ttk.Widget) else word
+
+
+def _identity(widget):
+    """'A ttk button reading "Save changes".'"""
+    words = _widget_words(widget)
+    text = ""
+    try:
+        if "text" in widget.keys():
+            text = str(widget.cget("text") or "").split("\n")[0].strip()
+    except tk.TclError:
+        text = ""
+    if not text:
+        return "A %s." % words
+    if len(text) > 60:
+        text = text[:57].rstrip() + "..."
+    # the quote closes on the text's own full stop when it has one
+    ending = "" if text.endswith((".", "!", "?")) else "."
+    return 'A %s reading "%s"%s' % (words, text, ending)
+
+
+def _size_sentence(widget):
+    try:
+        width, height = widget.winfo_width(), widget.winfo_height()
+    except tk.TclError:
+        return None
+    if width <= 1 or height <= 1:
+        return None
+    return "It is %d by %d pixels." % (width, height)
+
+
+def _background_sentence(widget, style):
+    colour = style.get("bg")
+    if colour == "transparent":
+        return "No background of its own, so whatever is behind it shows through."
+    if _paintable(colour):
+        return "Background %s." % _colour_phrase(widget, colour)
+    return None
+
+
+def _text_colour_sentence(widget, style):
+    if _paintable(style.get("fg")):
+        return "Text %s." % _colour_phrase(widget, style["fg"])
+    return None
+
+
+def _font_sentence(style):
+    size = style.get("font_size")
+    family = style.get("font_family")
+    extras = []
+    if style.get("font_weight") == "bold":
+        extras.append("bold")
+    if style.get("font_slant") == "italic":
+        extras.append("in italics")
+    if style.get("underline"):
+        extras.append("underlined")
+    if style.get("overstrike"):
+        extras.append("struck through")
+    if not size and not family and not extras:
+        return None
+    if size:
+        head = "Text at %d pixels" % int(size)
+        if family:
+            head = "Text in %s at %d pixels" % (family, int(size))
+    elif family:
+        head = "Text in " + family
+    else:
+        head = "The text is"
+    if not extras:
+        return head + "."
+    return head + (", " if size or family else " ") + _join(extras) + "."
+
+
+def _align_sentence(style):
+    align = style.get("align_x")
+    if not align:
+        return None
+    return "Text lined up %s." % _ALIGN_WORDS.get(align, align)
+
+
+def _padding_sentence(style):
+    padx = int(style.get("padx") or 0)
+    pady = int(style.get("pady") or 0)
+    if not padx and not pady:
+        if "padx" in style or "pady" in style:
+            return "No padding."
+        return None
+    if padx == pady:
+        return "%d pixels of padding %s." % (padx, _side_phrase(_SIDE_NAMES))
+    pieces = []
+    if padx:
+        pieces.append("%d pixels on the left and right" % padx)
+    if pady:
+        pieces.append("%d pixels above and below" % pady)
+    return "Padding of %s." % _join(pieces)
+
+
+def _margin_sentence(style):
+    given = [(side, style.get("m" + side[0])) for side in _SIDE_NAMES]
+    given = [(side, value) for side, value in given if value]
+    if not given:
+        return None
+    pieces = []
+    numbers = {}
+    for side, value in given:
+        if value != "auto":
+            numbers.setdefault(int(value), []).append(side)
+    for value, sides in numbers.items():
+        pieces.append("a margin of %d pixels %s" % (value, _side_phrase(sides)))
+    auto = [side for side, value in given if value == "auto"]
+    if auto:
+        pieces.append("an automatic margin %s centres it" % _side_phrase(auto))
+    sentence = _join(pieces)
+    return sentence[:1].upper() + sentence[1:] + "."
+
+
+def _border_sentence(widget, style):
+    width = style.get("border_width")
+    if not width:
+        return None
+    sentence = "A %d pixel border" % int(width)
+    if _paintable(style.get("border_color")):
+        sentence += " in " + _colour_phrase(widget, style["border_color"])
+    relief = style.get("relief")
+    if relief in ("raised", "sunken", "groove", "ridge"):
+        sentence += ", drawn as a %s edge" % relief
+    return sentence + "."
+
+
+def _corner_sentence(style):
+    radius = style.get("rounded")
+    if radius is None:
+        return None
+    if radius >= _FULL_RADIUS:
+        return "Fully rounded ends, so it is a pill shape."
+    if not radius:
+        return "Square corners."
+    return "Rounded corners, %d pixel radius." % int(radius)
+
+
+def _ring_sentence(widget, style):
+    width = style.get("ring_width")
+    if width is None:
+        return None
+    if not width:
+        return "No ring."
+    if widget is not None and isinstance(widget, ttk.Widget):
+        return ("A %d pixel ring was asked for, but a ttk widget draws no ring."
+                % int(width))
+    colour = style.get("ring_color") or THEME["ring_default"]
+    return "A %d pixel ring in %s, just outside the edge." % (
+        int(width), _colour_phrase(widget, colour))
+
+
+def _cursor_sentence(style):
+    cursor = style.get("cursor")
+    if not cursor:
+        return None
+    return "The pointer turns into %s over it." % _CURSOR_WORDS.get(cursor, cursor)
+
+
+def _truncate_sentence(widget, style):
+    if not style.get("truncate"):
+        return None
+    if widget is not None and not _has_text(widget):
+        return None
+    return "Text that does not fit is shortened and ends in three dots."
+
+
+def _fill_sentence(style):
+    pieces = []
+    if style.get("w_full"):
+        pieces.append("the width of its parent")
+    if style.get("h_full"):
+        pieces.append("the height of its parent")
+    if not pieces:
+        return None
+    return "It fills %s." % _join(pieces)
+
+
+def _flex_sentence(style):
+    if not style.get("flex"):
+        return None
+    direction = "column" if style.get("flex_dir") == "col" else "row"
+    pieces = []
+    if style.get("justify"):
+        pieces.append(_JUSTIFY_WORDS.get(style["justify"], style["justify"]))
+    sentence = "Its children sit in a %s" % direction
+    if pieces:
+        sentence += ", " + _join(pieces)
+    if style.get("gap"):
+        sentence += ", with %d pixels between them" % int(style["gap"])
+    if style.get("wrap"):
+        sentence += ", and they wrap onto a new line when the row runs out of room"
+    return sentence + "."
+
+
+def _state_changes(widget, key, value):
+    """What one key of a state's rule changes, in words."""
+    if key in ("bg", "fg", "border_color", "ring_color"):
+        label = {"bg": "the background", "fg": "the text colour",
+                 "border_color": "the border colour",
+                 "ring_color": "the ring colour"}[key]
+        return "%s becomes %s" % (label, _colour_phrase(widget, value))
+    if key in ("border_width", "ring_width"):
+        label = "border" if key == "border_width" else "ring"
+        if not value:
+            return "the %s goes" % label
+        return "the %s becomes %d pixels wide" % (label, int(value))
+    if key == "rounded":
+        if value >= _FULL_RADIUS:
+            return "the ends become fully rounded"
+        if not value:
+            return "the corners become square"
+        return "the corners become rounded to %d pixels" % int(value)
+    if key == "font_weight":
+        return "the text becomes %s" % value
+    if key == "font_size":
+        return "the text becomes %d pixels" % int(value)
+    if key in ("padx", "pady"):
+        axis = "on the left and right" if key == "padx" else "above and below"
+        return "the padding %s becomes %d pixels" % (axis, int(value))
+    if key == "cursor":
+        return "the pointer becomes " + _CURSOR_WORDS.get(value, value)
+    if key == "align_x":
+        return "the text lines up " + _ALIGN_WORDS.get(value, value)
+    if key == "underline":
+        return ("the text becomes underlined" if value
+                else "the text stops being underlined")
+    if key == "relief":
+        return "the edge becomes %s" % value
+    return "%s becomes %s" % (str(key).replace("_", " "), value)
+
+
+def _state_sentence(widget, style, name, ttk_widget):
+    rule = (style.get("states") or {}).get(name)
+    if not rule:
+        return None
+    changes = [_state_changes(widget, key, value) for key, value in rule.items()
+               if key != "unknown"]
+    if not changes:
+        return None
+    sentence = "%s, %s." % (_STATE_OPENERS.get(name, "When it is " + name),
+                            _join(changes))
+    if name == "disabled" and not ttk_widget:
+        sentence += " Only ttk widgets show that one."
+    return sentence
+
+
+def _describe_parts(widget, style):
+    """Every sentence that describes one style, in the order a person reads it."""
+    ttk_widget = widget is not None and isinstance(widget, ttk.Widget)
+    sentences = [
+        _background_sentence(widget, style),
+        _text_colour_sentence(widget, style),
+        _font_sentence(style),
+        _align_sentence(style),
+        _padding_sentence(style),
+        _margin_sentence(style),
+        _border_sentence(widget, style),
+        _corner_sentence(style),
+        _ring_sentence(widget, style),
+        _cursor_sentence(style),
+        _truncate_sentence(widget, style),
+        _fill_sentence(style),
+        _flex_sentence(style),
+    ]
+    for name in ("hover", "focus", "disabled"):
+        sentences.append(_state_sentence(widget, style, name, ttk_widget))
+    return [sentence for sentence in sentences if sentence]
+
+
+def describe(widget, lines=False):
+    """Say what a styled widget looks like, in sentences.
+
+    The sentences are written to be listened to: a colour is named and then
+    described ("slate-500, a mid grey-blue"), a size carries its unit, and every
+    state the widget has says what changes in it. `lines=True` returns the
+    sentences as a list, one per line, which a screen reader can read straight
+    down; the default is one paragraph.
+    """
+    parts = [_identity(widget)]
+    size = _size_sentence(widget)
+    if size:
+        parts.append(size)
+    style = getattr(widget, "_uc_resolved", None)
+    if style:
+        parts.extend(_describe_parts(widget, style))
+    else:
+        parts.append("It has no tkwind classes on it.")
+    classes = (getattr(widget, "_uc_record", None) or {}).get("classes")
+    if classes:
+        parts.append("Styled by " + classes + ".")
+    return parts if lines else " ".join(parts)
+
+
+def describe_classes(classes, lines=False):
+    """Say what a class string would look like, without building a widget.
+
+    Useful for checking a class string quickly, and for tests: no window is
+    opened, so it works on a machine with no display.
+    """
+    parts = _describe_parts(None, parse(classes))
+    if not parts:
+        parts = ["Those classes change nothing that can be seen."]
+    return parts if lines else " ".join(parts)
 
 
 # Font tuple for Tk; a negative size means pixels
@@ -2184,21 +2790,7 @@ def _tk_configure(widget, style, reset=False):
 
 def _apply_tk(widget, style, reset=False):
     _tk_configure(widget, style, reset)
-    hover = style.get("states", {}).get("hover")
-    if hover:
-        hover_style = _merge(style, hover)
-
-        def enter():
-            _tk_configure(widget, hover_style)
-            _apply_round(widget, hover_style)
-
-        def leave():
-            _tk_configure(widget, style)
-            _apply_round(widget, style)
-
-        _bind_hover(widget, enter, leave)
-    else:
-        _clear_hover(widget)
+    _bind_states(widget, style)
 
 
 # ttk widgets: swap between two cached styles on hover
@@ -2235,22 +2827,7 @@ def _apply_ttk(widget, style, reset=False):
             pass
         widget._uc_font_before = None
 
-    hover = style.get("states", {}).get("hover")
-    if hover:
-        hover_style = _merge(style, hover)
-        hover_name = _ttk_style(widget, hover_style, variant="h")
-
-        def enter():
-            widget.configure(style=hover_name)
-            _apply_round(widget, hover_style)
-
-        def leave():
-            widget.configure(style=base_name)
-            _apply_round(widget, style)
-
-        _bind_hover(widget, enter, leave)
-    else:
-        _clear_hover(widget)
+    _bind_states(widget, style)
 
 
 # Hover bindings, added without dropping the caller's own ones
@@ -2311,15 +2888,15 @@ def _ttk_base(widget):
 
 
 # Build a ttk style once per unique look, named by a hash of that look
-def _ttk_style(widget, style, variant=""):
+def _ttk_style(widget, style, variant="", states=None):
     global STYLE_BUILD_COUNT
     root = widget.winfo_toplevel()
     cache = root.__dict__.setdefault("_uc_style_cache", {})
 
-    states = style.get("states", {})
-    payload = {"base": {k: v for k, v in style.items() if k != "states"}}
-    if variant == "":
-        payload["disabled"] = states.get("disabled")
+    if states is None:
+        states = style.get("states") or {}
+    payload = {"base": {k: v for k, v in style.items() if k != "states"},
+               "disabled": states.get("disabled")}
     digest = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
     name = f"UC{variant}{digest}.{_ttk_base(widget)}"
     if name in cache:
@@ -2356,8 +2933,8 @@ def _ttk_style(widget, style, variant=""):
     ttk_style.configure(name, **opts)
 
     # Overwrite the state map inherited from the theme's own TButton
-    disabled = states.get("disabled", {}) if variant == "" else {}
-    pressed = states.get("hover", {}).get("bg", bg) if variant == "" else bg
+    disabled = states.get("disabled") or {}
+    pressed = (states.get("hover") or {}).get("bg", bg)
     if bg:
         ttk_style.map(name, background=[("disabled", disabled.get("bg", bg)),
                                         ("pressed", pressed),

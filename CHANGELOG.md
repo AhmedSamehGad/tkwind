@@ -3,6 +3,26 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
+## Unreleased
+
+### Added
+
+- **`describe(widget)`**: what a widget looks like, in words. A colour is named and then
+  described (`slate-500, a mid grey-blue`), a size carries its unit, padding says which sides
+  it is on, and every state the widget has says what changes in it. `lines=True` returns the
+  sentences as a list, one per line, for a screen reader. `describe_classes()` does the same
+  for a class string with no widget, and `describe_test.py` at the root is a runnable
+  example.
+- **`focus-*`**: the keyboard state, alongside `hover-*`. It changes the widget while the
+  widget holds the focus and puts it back when the focus leaves, on `tk` and `ttk` widgets
+  alike. Hover and focus stack, with hover on top. Tk sends a focus event to a widget's
+  parents as well, so a container only lights up when it is the widget holding the focus.
+
+### Fixed
+
+- A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a
+  widget that was both hovered and disabled lost them. Both variants carry them now.
+
 ## 0.1.5
 
 The spacing family, so a class string can lay a page out without hand-written numbers in
