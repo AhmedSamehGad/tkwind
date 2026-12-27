@@ -1358,6 +1358,11 @@ def _refresh(root):
 def _bind_truncate(widget):
     if getattr(widget, "_uc_truncate_bound", False):
         return
+    # A Frame, a Canvas, a Listbox or a Text has no text option to shorten. The class
+    # is accepted and skipped, the way w-* is skipped on a widget with no pixel width,
+    # rather than raising out of apply() for a widget it cannot apply to.
+    if "text" not in widget.keys():
+        return
     widget._uc_truncate_bound = True
     widget._uc_truncate_full = widget.cget("text")
     widget.bind("<Configure>", lambda event: _apply_truncate(widget), add="+")
@@ -1369,6 +1374,14 @@ def _apply_truncate(widget):
     full = getattr(widget, "_uc_truncate_full", None)
     if not full:
         return
+    try:
+        _shorten_to_fit(widget, full)
+    except tk.TclError:
+        # The widget was destroyed between the callback being queued and it running
+        pass
+
+
+def _shorten_to_fit(widget, full):
     try:
         font_name = widget.cget("font")
     except tk.TclError:

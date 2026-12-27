@@ -982,6 +982,36 @@ class SiblingSpacingTests(unittest.TestCase):
                              first.winfo_reqwidth() + 16)
 
 
+class TruncateTests(unittest.TestCase):
+    """truncate only applies to a widget that has text of its own."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_a_widget_without_text_is_left_alone(self):
+        for widget in (tk.Frame(self.page), tk.Canvas(self.page),
+                       tk.Text(self.page, height=1), ttk.Treeview(self.page)):
+            uc.apply(widget, "truncate")          # must not raise
+            self.assertFalse(getattr(widget, "_uc_truncate_bound", False),
+                             widget.winfo_class())
+
+    def test_a_label_is_shortened_to_fit(self):
+        label = tk.Label(self.page, text="a very long label that will not fit here",
+                         width=10)
+        uc.apply(label, "truncate bg-white")
+        label.pack()
+        ROOT.update()
+        ROOT.update()
+        self.assertTrue(label.cget("text").endswith("..."))
+        self.assertLess(len(label.cget("text")), 28)
+
+    def test_a_destroyed_label_does_not_raise_in_the_queued_callback(self):
+        label = tk.Label(self.page, text="x" * 60, width=6)
+        uc.apply(label, "truncate")
+        label.destroy()
+        ROOT.update()
+
+
 class RegressionTests(unittest.TestCase):
     """The parts that were already there and must keep working."""
 
