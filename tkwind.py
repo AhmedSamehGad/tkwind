@@ -491,6 +491,11 @@ def _utility(name):
     if name == "truncate":
         return {"truncate": True}
 
+    if name == "describe":
+        # Not a utility: a marker. The widget prints its own description when the
+        # window opens. See the describe marker section below.
+        return {"describe": True}
+
     if name.startswith("order-"):
         rest = name[6:]
         if rest == "first":
@@ -2199,6 +2204,10 @@ def apply(widget, classes="", **overrides):
     # What is left in the style is what the widget should look like, so anything a
     # breakpoint has just dropped goes back to the value it had before tkwind
     _apply_style(widget, resolved, reset=True)
+    if record["style"].get("describe"):
+        _mark(widget)
+    else:
+        _MARKED.discard(widget)
     return resolved
 
 
@@ -2672,7 +2681,9 @@ def describe(widget, lines=False):
         parts.extend(_describe_parts(widget, style))
     else:
         parts.append("It has no tkwind classes on it.")
-    classes = (getattr(widget, "_uc_record", None) or {}).get("classes")
+    classes = (getattr(widget, "_uc_record", None) or {}).get("classes") or ""
+    # the marker is not a class that paints anything, so it is not read out
+    classes = " ".join(part for part in classes.split() if part != "describe")
     if classes:
         parts.append("Styled by " + classes + ".")
     return parts if lines else " ".join(parts)
@@ -2688,6 +2699,144 @@ def describe_classes(classes, lines=False):
     if not parts:
         parts = ["Those classes change nothing that can be seen."]
     return parts if lines else " ".join(parts)
+
+
+# --- the describe marker ---------------------------------------------------
+#
+# The word "describe" inside a class string marks a widget:
+#
+#     uc.apply(save, "bg-blue-600 fg-white describe")
+#
+# When the window opens, every marked widget prints its own description, so a
+# screen can be read out without a print call in the application. One call,
+# stop_describe(), takes the marker off every widget and stops the printing.
+
+# Widgets carrying the marker, weak so a destroyed widget leaves nothing behind
+_MARKED = weakref.WeakSet()
+
+# Windows that have printed already, and the after() id waiting to print them
+_DESCRIBE_PRINTED = weakref.WeakSet()
+_DESCRIBE_PENDING = {}
+
+# One switch for the whole process: stop_describe() turns it off for good
+_DESCRIBE_ON = True
+
+
+def _mark(widget):
+    """Mark a widget for the automatic description."""
+    if not _DESCRIBE_ON:
+        return
+    _MARKED.add(widget)
+    _arm_describe(widget)
+
+
+def _arm_describe(widget):
+    """Arrange for this widget's window to print its marked widgets on opening."""
+    root = widget.winfo_toplevel()
+    if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
+        return
+    if not getattr(root, "_uc_describe_bound", False):
+        root._uc_describe_bound = True
+        root._uc_describe_map_id = root.bind(
+            "<Map>", lambda event: _on_describe_map(root, event), add="+")
+    if root.winfo_ismapped():
+        # the window is already open: the map event has been and gone
+        _schedule_describe(root)
+
+
+def _on_describe_map(root, event):
+    if event.widget is root:
+        _schedule_describe(root)
+
+
+def _schedule_describe(root):
+    if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
+        return
+    try:
+        _DESCRIBE_PENDING[root] = root.after_idle(lambda: _print_marked(root))
+    except tk.TclError:
+        pass
+
+
+def _print_marked(root):
+    """Print every marked widget in the window, top of the screen first."""
+    _DESCRIBE_PENDING.pop(root, None)
+    if root in _DESCRIBE_PRINTED:
+        return
+    _DESCRIBE_PRINTED.add(root)
+    try:
+        root.update_idletasks()
+    except tk.TclError:
+        return
+    first = True
+    for widget in _marked_in(root):
+        if not first:
+            print()
+        print(describe(widget))
+        first = False
+
+
+def _marked_in(widget):
+    """Every marked widget at or under this one, in the order it sits on screen."""
+    if widget in _MARKED:
+        yield widget
+    try:
+        children = widget.winfo_children()
+    except tk.TclError:
+        return
+    for child in children:
+        if _is_overlay(child):
+            continue
+        yield from _marked_in(child)
+
+
+def stop_describe():
+    """Undo the describe marker: take it off every widget and stop the printing.
+
+    After this the application behaves as if the word had never been written in
+    a class string: nothing prints, and no widget carries the marker.
+    """
+    global _DESCRIBE_ON
+    _DESCRIBE_ON = False
+    for widget in list(_MARKED):
+        _unmark(widget)
+    for root, after_id in list(_DESCRIBE_PENDING.items()):
+        try:
+            root.after_cancel(after_id)
+        except tk.TclError:
+            pass
+        _DESCRIBE_PENDING.pop(root, None)
+    for root in list(_DESCRIBE_PRINTED):
+        _DESCRIBE_PRINTED.discard(root)
+        _unbind_describe(root)
+
+
+def _unbind_describe(root):
+    funcid = getattr(root, "_uc_describe_map_id", None)
+    if funcid:
+        try:
+            root.unbind("<Map>", funcid)
+        except tk.TclError:
+            pass
+        root._uc_describe_map_id = None
+    root._uc_describe_bound = False
+
+
+def _unmark(widget):
+    """Take the marker off one widget, out of its style and its class string."""
+    _MARKED.discard(widget)
+    record = getattr(widget, "_uc_record", None)
+    if not record:
+        return
+    if "describe" in record["style"]:
+        record["style"] = {key: value for key, value in record["style"].items()
+                           if key != "describe"}
+    record["classes"] = " ".join(part for part in record["classes"].split()
+                                 if part != "describe")
+
+
+# The name he asked for first, and the one he also wanted to work
+undescribe = stop_describe
 
 
 # Font tuple for Tk; a negative size means pixels

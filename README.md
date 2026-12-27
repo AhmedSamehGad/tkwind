@@ -304,39 +304,55 @@ Numbers are pixels and the `px` and `rem` suffixes are understood. Colours can b
 
 ## Describing a widget
 
-`describe(widget)` says what a widget looks like, in sentences written to be listened to
-rather than read:
+Write the word `describe` in a widget's class string, and that widget describes itself when the
+window opens:
 
 ```python
->>> save = ttk.Button(card, text="Save changes")
->>> uc.apply(save, "bg-blue-600 fg-white text-sm font-bold px-4 py-2 rounded-lg "
-...                "hover-bg-blue-700 focus-bg-blue-800")
->>> print(uc.describe(save))
-A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep
-blue. Text white. Text at 14 pixels, bold. Padding of 16 pixels on the left and right and 8
-pixels above and below. Rounded corners, 8 pixel radius. When the pointer is over it, the
-background becomes blue-700, a dark blue. When it has keyboard focus, the background becomes
-blue-800, a very dark blue. Styled by bg-blue-600 fg-white text-sm font-bold px-4 py-2
-rounded-lg hover-bg-blue-700 focus-bg-blue-800.
+save = ttk.Button(card, text="Save changes")
+uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg describe")
 ```
 
-Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`.
-A colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`
-reads as `#1da1f2, a bright sky blue`. Sizes carry their unit, padding says which sides it is
-on, and every state the widget has says what changes in it. A limit that would otherwise
-mislead is said out loud: a `ring-*` on a `ttk` widget is reported as a ring that widget does
-not draw.
-
-`describe(widget, lines=True)` returns the same sentences as a list, one per line, which is
-easier to step through with a screen reader. `describe_classes("bg-white p-4")` describes a
-class string without building a widget, so it works on a machine with no display.
-
-`describe_test.py` at the root of the repository is a runnable example. It builds a window
-with a few differently styled widgets, prints each description and closes, with nothing to
-click:
+Nothing else in the application calls anything. The window opens, and every marked widget
+prints its own description, one after another, the top of the screen first:
 
 ```
-python describe_test.py
+A ttk button reading "Save changes". It is 118 by 32 pixels. Background blue-600, a deep blue.
+Text white. Text at 14 pixels, bold. Padding of 16 pixels on the left and right and 8 pixels
+above and below. Rounded corners, 8 pixel radius. When the pointer is over it, the background
+becomes blue-700, a dark blue. When it has keyboard focus, the background becomes blue-800, a
+very dark blue. Styled by bg-blue-600 fg-white text-sm font-bold px-4 py-2 rounded-lg
+hover-bg-blue-700 focus-bg-blue-800.
+```
+
+Marked widgets are found wherever they are: inside frames and nested containers, `tk` and `ttk`
+alike. The word paints nothing and changes no layout; it only says "read this one out". An
+application with no marked widget prints nothing at all.
+
+`uc.stop_describe()` takes the marker off every widget that carried it and stops the printing, so
+the application behaves as if the word had never been written. `uc.undescribe()` is the same
+function under the name it was first asked for.
+
+Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`. A
+colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`
+reads as `#1da1f2, a bright sky blue`. Sizes carry their unit, padding says which sides it is on,
+and every state the widget has says what changes in it. A limit that would otherwise mislead is
+said out loud: a `ring-*` on a `ttk` widget is reported as a ring that widget does not draw.
+
+The same description is available directly, without the marker:
+
+```python
+print(uc.describe(save))                 # one paragraph
+for line in uc.describe(save, lines=True):   # one sentence per line, for a screen reader
+    print(line)
+print(uc.describe_classes("bg-white p-4"))   # a class string, with no widget at all
+```
+
+`describe_test.py` and `describe_simple.py` at the root of the repository are runnable examples.
+`describe_test.py` prints five widgets by hand; `describe_simple.py` is the marker form, with no
+print call in it at all:
+
+```
+python describe_simple.py
 ```
 
 ## What tkwind does not do

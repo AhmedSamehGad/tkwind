@@ -7,6 +7,13 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 
 ### Added
 
+- **The `describe` marker**: the word in a class string, `uc.apply(save, "bg-blue-600 describe")`,
+  marks a widget, and when the window opens every marked widget prints its own description, top
+  of the screen first. No print call is needed in the application, marked widgets inside frames
+  and nested containers are found, and both `tk` and `ttk` widgets work. The word paints nothing
+  and changes no layout, and an application with no marked widget prints nothing.
+- **`stop_describe()`** takes the marker off every widget that carried it and stops the printing,
+  so the application behaves as if the class had never been there. `undescribe()` is an alias.
 - **`describe(widget)`**: what a widget looks like, in words. A colour is named and then
   described (`slate-500, a mid grey-blue`), a size carries its unit, padding says which sides
   it is on, and every state the widget has says what changes in it. `lines=True` returns the
