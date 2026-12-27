@@ -655,6 +655,38 @@ def _merge(style, extra):
     return merged
 
 
+# One class string folded into what a widget already carries: a class named twice
+# keeps the later value, a class named once stays until something takes it away
+def _absorb(style, extra):
+    merged = dict(style)
+    for key, value in extra.items():
+        if key == "unknown":
+            continue
+        if key == "states":
+            merged["states"] = _absorb_states(merged.get("states"), value)
+        elif key == "responsive":
+            responsive = dict(merged.get("responsive") or {})
+            for name, rule in value.items():
+                target = dict(responsive.get(name) or {})
+                if "states" in rule:
+                    target["states"] = _absorb_states(target.get("states"),
+                                                      rule["states"])
+                    rule = {k: v for k, v in rule.items() if k != "states"}
+                target.update(rule)
+                responsive[name] = target
+            merged["responsive"] = responsive
+        else:
+            merged[key] = value
+    return merged
+
+
+def _absorb_states(current, extra):
+    states = dict(current or {})
+    for name, rule in extra.items():
+        states[name] = dict(states.get(name) or {}, **rule)
+    return states
+
+
 # Applying a style: one entry point for tk and ttk widgets
 STYLE_BUILD_COUNT = 0
 
@@ -1912,20 +1944,40 @@ def _apply_style(widget, style, reset=False):
 
 
 def apply(widget, classes="", **overrides):
-    """Style a widget from a class string and return the resolved style."""
-    style = parse(classes)
+    """Style a widget from a class string and return the resolved style.
+
+    A second call adds to the first: a class the new string names overrides the one
+    before it, and a class the new string does not mention keeps what it had. Only
+    an empty class string takes anything away, and a breakpoint that stops applying
+    still drops its own classes.
+    """
+    parsed = parse(classes)
+    record = getattr(widget, "_uc_record", None)
+    if record is None:
+        record = {"classes": "", "style": {}, "active": None}
+        widget._uc_record = record
+    if parsed or overrides:
+        record["style"] = _absorb(record["style"], parsed)
+        record["classes"] = " ".join(part for part in (record["classes"], classes)
+                                     if part)
+    else:
+        # an empty class string with no overrides is how a widget is cleared
+        record["style"] = {}
+        record["classes"] = ""
+    style = record["style"]
     if overrides:
         states = style.get("states")
         style = _merge(style, overrides)
         if states:
             style["states"] = states
-    record = {"classes": classes, "style": style, "active": None}
-    widget._uc_record = record
+        record["style"] = style
     _STYLED[widget] = record
     _bind_resize(widget)
     resolved = _resolve(style, _window_width(widget))
     record["active"] = resolved.get("breakpoint")
-    _apply_style(widget, resolved)
+    # What is left in the style is what the widget should look like, so anything a
+    # breakpoint has just dropped goes back to the value it had before tkwind
+    _apply_style(widget, resolved, reset=True)
     return resolved
 
 

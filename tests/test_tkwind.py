@@ -130,7 +130,7 @@ class CornerMaskTests(unittest.TestCase):
     def test_masks_are_removed_when_the_radius_goes(self):
         frame = self.card("bg-white rounded-lg")
         masks = list(frame._uc_round["corners"].values())
-        uc.apply(frame, "bg-white")
+        uc.apply(frame, "")
         self.assertIsNone(frame._uc_round)
         for canvas in masks:
             self.assertFalse(canvas.winfo_exists())
@@ -350,6 +350,7 @@ class RoundBorderTests(unittest.TestCase):
     def test_the_runs_go_when_the_border_goes(self):
         label = self.label()
         self.assertTrue(label._uc_round["edges"]["top"].winfo_ismapped())
+        uc.apply(label, "")
         uc.apply(label, "bg-white rounded-xl")
         ROOT.update()
         self.assertFalse(label._uc_round["edges"]["top"].winfo_ismapped())
@@ -494,7 +495,7 @@ class RoundPaddingTests(unittest.TestCase):
     def test_removing_the_radius_puts_the_padding_back(self):
         label = self.label(classes="bg-white rounded-xl")
         self.assertEqual(self.pad(label), (12, 12))
-        uc.apply(label, "bg-white")
+        uc.apply(label, "")
         ROOT.update()
         self.assertEqual(self.pad(label), (1, 1))
         self.assertIsNone(getattr(label, "_uc_round", None))
@@ -904,7 +905,7 @@ class SiblingSpacingTests(unittest.TestCase):
             children.append(child)
         ROOT.update()
         self.assertEqual(self.side(children[1], "pady"), (8, 0))
-        uc.apply(column, "bg-white")
+        uc.apply(column, "")
         ROOT.update()
         self.assertEqual(self.side(children[1], "pady"), (0, 0))
 
@@ -980,6 +981,81 @@ class SiblingSpacingTests(unittest.TestCase):
         for first, second in zip(children, children[1:]):
             self.assertEqual(second.winfo_x() - first.winfo_x(),
                              first.winfo_reqwidth() + 16)
+
+
+class RestyleTests(unittest.TestCase):
+    """A second class string adds to the first, it does not replace it."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_a_class_written_again_takes_the_later_value(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-slate-500")
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#64748b")
+        uc.apply(label, "bg-slate-300")
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#cbd5e1")
+
+    def test_a_class_the_second_string_does_not_mention_stays(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-slate-500 p-4")
+        ROOT.update()
+        uc.apply(label, "px-[100]")
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#64748b")
+        self.assertEqual(uc._pixels(label, "padx"), 100)
+        self.assertEqual(uc._pixels(label, "pady"), 16)
+
+    def test_one_side_of_a_family_leaves_the_other_side_alone(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "p-4")
+        ROOT.update()
+        uc.apply(label, "px-2")
+        ROOT.update()
+        self.assertEqual(uc._pixels(label, "padx"), 8)
+        self.assertEqual(uc._pixels(label, "pady"), 16)
+
+    def test_a_hover_survives_a_later_apply(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white hover-bg-slate-100")
+        label.pack()
+        ROOT.update()
+        uc.apply(label, "fg-slate-900")
+        ROOT.update()
+        self.assertIsNotNone(getattr(label, "_uc_hover", None))
+        enter, leave = label._uc_hover
+        enter()
+        self.assertEqual(label.cget("bg"), "#f1f5f9")
+        leave()
+        self.assertEqual(label.cget("bg"), "#ffffff")
+        self.assertEqual(label.cget("fg"), "#0f172a")
+
+    def test_a_breakpoint_turns_off_a_class_from_an_earlier_apply(self):
+        label = tk.Label(self.page, text="hi")
+        default_bg = str(label.cget("bg"))
+        ROOT._uc_width = 800
+        uc.apply(label, "md:bg-slate-900")
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#0f172a")
+        uc.apply(label, "fg-red-500")
+        ROOT.update()
+        self.assertEqual(label.cget("bg"), "#0f172a")
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertEqual(str(label.cget("bg")), default_bg)
+        self.assertEqual(label.cget("fg"), "#ef4444")
+
+    def test_an_empty_class_string_puts_the_widget_back(self):
+        label = tk.Label(self.page, text="hi")
+        before = (str(label.cget("bg")), str(label.cget("font")))
+        uc.apply(label, "bg-white text-xl")
+        ROOT.update()
+        uc.apply(label, "")
+        ROOT.update()
+        self.assertEqual((str(label.cget("bg")), str(label.cget("font"))), before)
 
 
 class TtkWidgetTests(unittest.TestCase):
