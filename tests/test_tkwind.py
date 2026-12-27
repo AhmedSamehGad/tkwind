@@ -1717,35 +1717,87 @@ class DescribeSpeechTests(unittest.TestCase):
         finally:
             uc._has_focus = previous
 
+    def phases(self):
+        """The lines said, split at the bridge: the shape of the window, then detail."""
+        said = self.voice.said
+        if uc.DETAIL_BRIDGE not in said:
+            return said, []
+        at = said.index(uc.DETAIL_BRIDGE)
+        return said[:at], said[at + 1:]
+
+    def widgets(self):
+        return len(list(uc._widgets_in(ROOT)))
+
     def test_a_voice_speaks_instead_of_printing(self):
         label = tk.Label(self.page, text="Monthly report")
         uc.apply(label, "bg-slate-900 fg-white describe")
         label.pack()
         self.assertEqual(self.printed(), "")
-        self.assertEqual(len(self.voice.said), 2)          # the window, then the label
         self.assertTrue(self.voice.said[0].startswith("The window"))
-        self.assertIn('A label reading "Monthly report".', self.voice.said[1])
+        self.assertTrue(any('A label reading "Monthly report".' in line
+                            for line in self.voice.said))
 
-    def test_the_opening_run_says_each_widget_once(self):
+    def test_phase_one_is_the_shape_of_the_window(self):
         for name in ("One", "Two"):
             label = tk.Label(self.page, text=name)
             uc.apply(label, "bg-white describe")
             label.pack()
         self.printed()
+        shape, detail = self.phases()
+        self.assertTrue(shape[0].startswith("The window"))
+        self.assertEqual(len(shape), 1 + self.widgets())   # the window and one line each
+        self.assertEqual(sum('reading "One"' in line for line in shape), 1)
+        self.assertEqual(sum('reading "Two"' in line for line in shape), 1)
+        # the shape is short: one line, no colours, no sizes, just what and where
+        for line in shape[1:]:
+            self.assertNotIn("Background", line)
+            self.assertNotIn("pixels", line)
+            self.assertTrue(line.endswith("."), line)
+
+    def test_phase_two_gives_every_widget_in_full(self):
+        for name in ("One", "Two"):
+            label = tk.Label(self.page, text=name)
+            uc.apply(label, "bg-white describe")
+            label.pack()
         self.printed()
-        self.assertEqual(len(self.voice.said), 3)          # the window and two widgets
-        said = " ".join(self.voice.said[1:])
-        self.assertEqual(said.count('reading "One"'), 1)
-        self.assertEqual(said.count('reading "Two"'), 1)
+        shape, detail = self.phases()
+        self.assertEqual(len(detail), self.widgets())
+        for line in detail:
+            self.assertIn("percent of the window's width", line)
+
+    def test_the_detail_is_the_same_text_the_walk_gives(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        shape, detail = self.phases()
+        from_phase_two = [line for line in detail if 'reading "Monthly report"' in line][0]
+        # walk to that widget and compare the words
+        state = uc._WALK[ROOT]
+        index = state["widgets"].index(label)
+        uc._walk(ROOT, 1)
+        for _ in range(index):
+            uc._walk(ROOT, 1)
+        self.assertEqual(self.voice.said[-1], from_phase_two)
+
+    def test_the_opening_happens_once_per_window(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        said = list(self.voice.said)
+        self.printed()
+        self.assertEqual(self.voice.said, said)
 
     def test_focus_speaks_a_marked_widget_again(self):
         label = tk.Label(self.page, text="Monthly report")
         uc.apply(label, "bg-white describe")
         label.pack()
         self.printed()
+        said = len(self.voice.said)
         uc._SPOKEN_AT = weakref.WeakKeyDictionary()   # as if time had passed
         self.focus(label)
-        self.assertEqual(len(self.voice.said), 3)
+        self.assertEqual(len(self.voice.said), said + 1)
         self.assertEqual(self.voice.cancels, 2)       # the opening run, then the old line
 
     def test_focus_does_not_repeat_what_was_just_read(self):
@@ -1753,8 +1805,9 @@ class DescribeSpeechTests(unittest.TestCase):
         uc.apply(label, "bg-white describe")
         label.pack()
         self.printed()
+        said = len(self.voice.said)
         self.focus(label)
-        self.assertEqual(len(self.voice.said), 2)
+        self.assertEqual(len(self.voice.said), said)
 
     def test_focus_says_nothing_for_a_widget_without_the_marker(self):
         label = tk.Label(self.page, text="Not marked")
@@ -1781,7 +1834,8 @@ class DescribeSpeechTests(unittest.TestCase):
         uc.apply(label, "bg-white describe")
         label.pack()
         self.printed()
-        self.assertEqual(len(self.voice.said), 2)
+        self.assertTrue(self.voice.said)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
 
     def test_the_switch_reports_whether_there_is_a_voice(self):
         self.assertTrue(uc.describe_speech())
@@ -1798,6 +1852,15 @@ class DescribeSpeechTests(unittest.TestCase):
         self.assertIsNone(getattr(label, "_uc_describe_focus_id", None))
         self.focus(label)
         self.assertEqual(self.voice.said, [])
+
+    def test_stop_describe_cuts_a_run_that_is_still_being_spoken(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        self.assertEqual(self.voice.cancels, 1)
+        uc.stop_describe()
+        self.assertEqual(self.voice.cancels, 2)
 
     def test_only_marked_widgets_get_a_focus_binding(self):
         marked = tk.Label(self.page, text="marked")
@@ -1995,6 +2058,10 @@ class DescribeKeysTests(unittest.TestCase):
             self.press(self.NEXT_KEY)
         return self.voice.said[-1] if self.voice.said else ""
 
+    def describe_one(self, widget):
+        """The first words of a widget's full description, as the walk gives it."""
+        return uc.describe(widget).split(".")[0]
+
     def test_the_three_keys_are_bound_on_the_window(self):
         self.assertTrue(ROOT.bind(uc.WALK_FORWARD_KEY))
         self.assertTrue(ROOT.bind(uc.WALK_BACK_KEY))
@@ -2064,9 +2131,10 @@ class DescribeKeysTests(unittest.TestCase):
 
     def test_describing_the_window_starts_the_walk_again(self):
         self.walk(3)
+        mark = len(self.voice.said)
         self.press(self.WHOLE_WINDOW_KEY)
-        self.assertTrue(self.voice.said[-1].startswith("The window"))
-        first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
+        self.assertTrue(self.voice.said[mark].startswith("The window"))
+        first = self.describe_one(list(uc._widgets_in(ROOT))[0])
         self.assertIn(first, self.walk(1))
 
     def test_the_opening_run_leaves_the_walk_at_the_top(self):
@@ -2108,6 +2176,29 @@ class DescribeKeysTests(unittest.TestCase):
         self.entry.event_generate("<KeyPress-j>")
         ROOT.update()
         self.assertEqual(self.entry.get(), "j")
+
+    def test_a_walk_key_stops_the_opening_run_and_does_its_job(self):
+        # the opening run queued the whole window; the key cuts what is left of it
+        self.assertEqual(self.voice.cancels, 1)
+        self.press(self.NEXT_KEY)
+        self.assertEqual(self.voice.cancels, 2)
+        self.assertEqual(len(self.voice.said), 1)
+        first = list(uc._widgets_in(ROOT))[0]
+        self.assertTrue(self.voice.said[0].startswith(self.describe_one(first)))
+
+    def test_after_an_interruption_the_walk_carries_on_from_the_first_widget(self):
+        self.press(self.NEXT_KEY)
+        self.press(self.NEXT_KEY)
+        widgets = list(uc._widgets_in(ROOT))
+        self.assertTrue(self.voice.said[-1].startswith(self.describe_one(widgets[1])))
+
+    def test_the_whole_window_key_stops_the_opening_run_and_starts_it_again(self):
+        self.press(self.WHOLE_WINDOW_KEY)
+        self.assertEqual(self.voice.cancels, 2)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertIn(uc.DETAIL_BRIDGE, self.voice.said)
+        widgets = len(list(uc._widgets_in(ROOT)))
+        self.assertEqual(len(self.voice.said), 2 + 2 * widgets)
 
     def test_the_walk_key_puts_nothing_into_a_field(self):
         self.entry.focus_force()
@@ -2167,14 +2258,18 @@ class DescribeOpeningTests(unittest.TestCase):
         self.wait()
         self.assertTrue(self.voice.said, "nothing was said at all")
         self.assertTrue(self.voice.said[0].startswith("The window"))
-        self.assertIn('A label reading "Monthly report".', self.voice.said[1])
+        self.assertIn(uc.DETAIL_BRIDGE, self.voice.said)
+        after = self.voice.said[self.voice.said.index(uc.DETAIL_BRIDGE) + 1:]
+        self.assertTrue(any('A label reading "Monthly report".' in line for line in after))
 
     def test_the_voice_is_cut_once_and_the_rest_is_queued(self):
         for name in ("One", "Two", "Three"):
             self.mark(name)
         self.wait()
+        widgets = len(list(uc._widgets_in(ROOT)))
         self.assertEqual(self.voice.cancels, 1)
-        self.assertEqual(len(self.voice.said), 4)      # the window and three widgets
+        # the window, a line each for the shape, the bridge, then each one in full
+        self.assertEqual(len(self.voice.said), 2 + 2 * widgets)
 
 
 class RegressionTests(unittest.TestCase):
