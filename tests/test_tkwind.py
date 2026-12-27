@@ -2062,10 +2062,11 @@ class DescribeKeysTests(unittest.TestCase):
         """The first words of a widget's full description, as the walk gives it."""
         return uc.describe(widget).split(".")[0]
 
-    def test_the_three_keys_are_bound_on_the_window(self):
-        self.assertTrue(ROOT.bind(uc.WALK_FORWARD_KEY))
-        self.assertTrue(ROOT.bind(uc.WALK_BACK_KEY))
-        self.assertTrue(ROOT.bind(uc.DESCRIBE_WINDOW_KEY))
+    def test_one_handler_reads_the_keys_on_the_window(self):
+        self.assertTrue(ROOT.bind("<KeyPress>"))
+        # nothing is left to Tk's pattern matching, which is what Caps Lock broke
+        for pattern in ("<Control-Shift-D>", "<Control-Shift-J>", "<Control-Shift-K>"):
+            self.assertEqual(ROOT.bind(pattern), "", pattern)
 
     def test_no_marker_means_no_keys(self):
         plain = tk.Label(self.page, text="plain")
@@ -2196,16 +2197,34 @@ class DescribeKeysTests(unittest.TestCase):
         last = list(uc._widgets_in(ROOT))[-1]
         self.assertTrue(self.voice.said[0].startswith(self.describe_one(last)))
 
-    def test_each_letter_key_is_bound_with_caps_lock_too(self):
-        for key in (uc.DESCRIBE_WINDOW_KEY, uc.WALK_FORWARD_KEY, uc.WALK_BACK_KEY):
-            self.assertTrue(ROOT.bind(key), key)
-            self.assertTrue(ROOT.bind(uc._with_lock(key)), key)
-        self.assertEqual(uc._with_lock("<Control-Shift-J>"), "<Control-Shift-Lock-J>")
+    def test_a_plain_letter_still_types_and_does_not_walk(self):
+        self.entry.focus_force()
+        ROOT.update()
+        mark = len(self.voice.said)
+        self.entry.event_generate("<KeyPress>", keysym="d", state=0)
+        ROOT.update()
+        self.assertEqual(self.entry.get(), "d")
+        self.assertEqual(len(self.voice.said), mark)
+
+    def test_the_walk_key_fires_while_the_keyboard_is_in_a_field(self):
+        self.entry.focus_force()
+        ROOT.update()
+        mark = len(self.voice.said)
+        self.entry.event_generate("<KeyPress>", keysym="j", state=self.CAPS_ON)
+        ROOT.update()
+        self.assertEqual(len(self.voice.said), mark + 1)
+        self.assertEqual(self.entry.get(), "")
+
+    def test_a_letter_with_control_and_shift_is_read_in_code(self):
+        # the keysym arrives in whichever case, and with whatever other bits are set
+        self.press_with("d", self.CAPS_ON)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertEqual(uc.DESCRIBE_LETTERS, {"d": "window", "j": "forward", "k": "back"})
 
     def test_the_walk_is_on_the_home_row_letters(self):
-        self.assertEqual(uc.WALK_FORWARD_KEY, "<Control-Shift-J>")
-        self.assertEqual(uc.WALK_BACK_KEY, "<Control-Shift-K>")
-        self.assertEqual(uc.DESCRIBE_WINDOW_KEY, "<Control-Shift-D>")
+        self.assertEqual(uc.WALK_FORWARD_KEY, "Ctrl+Shift+J")
+        self.assertEqual(uc.WALK_BACK_KEY, "Ctrl+Shift+K")
+        self.assertEqual(uc.DESCRIBE_WINDOW_KEY, "Ctrl+Shift+D")
 
     def test_f8_still_walks_as_a_second_way(self):
         first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
