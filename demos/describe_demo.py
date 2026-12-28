@@ -42,4 +42,5 @@ uc.apply(save, "bg-blue-600 fg-white text-sm font-bold px-4 py-2 rounded-lg "
                "hover-bg-blue-700 focus-bg-blue-800 describe")
 save.pack(anchor="w", pady=(16, 0))
 
-root.mainloop()
+if __name__ == "__main__":
+    root.mainloop()

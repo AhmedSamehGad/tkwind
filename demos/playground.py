@@ -56,4 +56,5 @@ for name in ("component", "variant", "disabled", "hover", "active",
     tag = tk.Label(tags, text=name)
     uc.apply(tag, "bg-slate-700 fg-slate-200 text-xs px-3 py-1")
 
-root.mainloop()
+if __name__ == "__main__":
+    root.mainloop()
