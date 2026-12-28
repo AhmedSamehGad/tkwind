@@ -491,6 +491,27 @@ And some classes work only where Tk has something to hang them on:
 - `w-*` and `h-*` only apply where Tk means pixels: `Frame`, `Toplevel` and `Canvas`. On a
   Button, Label or Entry those options mean characters, so they are skipped.
 
+## Tests
+
+The suite is plain `unittest` and it opens real windows, so it needs Tk and a display. On a
+desktop:
+
+```
+python -m unittest discover -s tests -t tests
+```
+
+On a machine with no display, such as a server:
+
+```
+xvfb-run -a python -m unittest discover -s tests -t tests
+```
+
+GitHub Actions runs the same suite on every push and pull request, on Python 3.9 to 3.13.
+Pushing a tag that starts with `v` also builds the wheel and the sdist and publishes them to
+PyPI with trusted publishing, so no API token is stored in the repository. The workflow is
+`.github/workflows/ci.yml`, and the tag has to match the version in `pyproject.toml` and
+`tkwind.__version__` or the build stops before it uploads anything.
+
 ## Status
 
 tkwind is at 0.2.0 and is still being worked on. More of the Tailwind utility set is added
