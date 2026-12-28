@@ -3,6 +3,23 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
+## Unreleased
+
+### Grid
+
+- **`grid`**: a container lays its children out in Tk's own grid. The children fill it row by
+  row in creation order, the way CSS auto-placement does, and `grid-cols-1` to `grid-cols-12`
+  set equal-width columns that share the container's width as it resizes.
+- **`col-span-*` and `row-span-*`**: a child takes more than one column or more than one row,
+  and a child that no longer fits in what is left of a row starts the next one. A span wider
+  than the grid is held to the grid's width.
+- **`gap-*` inside a grid container** is the space between the columns and between the rows,
+  with `gap-x-*` and `gap-y-*` for one axis, nothing added around the outside, and a child's
+  own margin adding to it.
+- **A child the application places itself** with its own `grid()` call keeps its place, and the
+  cells it covers stay out of the auto-placement. Taking `grid` off the container hands the
+  children back to plain geometry, so `md:grid-cols-2` can reshape a form as the window grows.
+
 ## 0.2.1
 
 The audit, the two keys that speak and apply it, and the demos gathered into one folder.
@@ -53,21 +70,6 @@ new work sits beside it.
 - **Both keys answer on every window tkwind styles**, not only on a window that carries the
   `describe` marker. The marker still decides which windows read themselves out when they open, so
   a window without it stays quiet until a key asks.
-
-### Grid
-
-- **`grid`**: a container lays its children out in Tk's own grid. The children fill it row by
-  row in creation order, the way CSS auto-placement does, and `grid-cols-1` to `grid-cols-12`
-  set equal-width columns that share the container's width as it resizes.
-- **`col-span-*` and `row-span-*`**: a child takes more than one column or more than one row,
-  and a child that no longer fits in what is left of a row starts the next one. A span wider
-  than the grid is held to the grid's width.
-- **`gap-*` inside a grid container** is the space between the columns and between the rows,
-  with `gap-x-*` and `gap-y-*` for one axis, nothing added around the outside, and a child's
-  own margin adding to it.
-- **A child the application places itself** with its own `grid()` call keeps its place, and the
-  cells it covers stay out of the auto-placement. Taking `grid` off the container hands the
-  children back to plain geometry, so `md:grid-cols-2` can reshape a form as the window grows.
 
 ### Demo
 
