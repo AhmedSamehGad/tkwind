@@ -1,17 +1,22 @@
 """Print what a few styled widgets look like, one line at a time.
 
-    python describe_test.py
+    python demos/describe_by_hand.py
 
-It builds a small window, asks every widget to describe itself, prints the
-descriptions and closes. Nothing has to be clicked and nothing has to be read on
-the screen: the output is plain lines, one fact per line, so a screen reader can
-read straight down it.
+The same descriptions the marker gives, asked for by hand and with no marker
+anywhere: it builds a small window, calls describe() on every widget, prints the
+descriptions and closes. Nothing has to be clicked and nothing has to be read on the
+screen: the output is plain lines, one fact per line, so a screen reader can read
+straight down it.
 """
 
+import os
+import sys
 import tkinter as tk
 from tkinter import ttk
 
-import tkwind as uc
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import tkwind as uc  # noqa: E402
 
 
 def build_window():

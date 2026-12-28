@@ -2,7 +2,7 @@
 
 Run it from the repository root:
 
-    python examples/rounded.py
+    python demos/rounded_corners.py
 
 The footer says which painter this machine used: "image" when Pillow rendered the
 corner masks, "canvas" when it was missing and the shape was drawn with Canvas

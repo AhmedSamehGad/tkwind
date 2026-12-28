@@ -473,12 +473,11 @@ for line in uc.describe(save, lines=True):   # one sentence per line, for a scre
 print(uc.describe_classes("bg-white p-4"))   # a class string, with no widget at all
 ```
 
-`describe_test.py` and `describe_simple.py` at the root of the repository are runnable examples.
-`describe_test.py` prints five widgets by hand; `describe_simple.py` is the marker form, with no
-print call in it at all:
+`demos/describe_by_hand.py` and `demos/describe_demo.py` are runnable examples. The first prints
+five widgets by hand; the second is the marker form, with no print call in it at all:
 
 ```
-python describe_simple.py
+python demos/describe_demo.py
 ```
 
 ## Auditing a window
@@ -561,20 +560,28 @@ reach the minimum size.
 - **Whether a screen reader can name a widget.** A text field with no label beside it is a real
   problem, and it is not one that can be seen in a colour or a size.
 
-## The demo window
-## The demo window
+## Demos
 
-One command opens a window that shows every class family at once:
+Every demo is one file in `demos/`, runs from the repository root, and imports the checkout it
+sits in, so none of them needs tkwind installed to be run from a clone. Each one's docstring says
+what it shows.
 
-```
-python -m tkwind
-```
+| Demo | Run it | What it shows |
+| --- | --- | --- |
+| Gallery | `python -m tkwind` or `python demos/gallery.py` | Every class family in one window, each example labelled with its own class string, reading itself out |
+| Audit | `python demos/audit_demo.py` | A window with four deliberate accessibility problems, and the three-line findings that say what to write instead; add `--fixed` to see the same window with every suggested class applied |
+| Describe | `python demos/describe_demo.py` | A small window that reads itself out from the `describe` marker alone, with the keys to read it again and walk it |
+| Describe by hand | `python demos/describe_by_hand.py` | The same descriptions asked for one widget at a time, printed, with no marker anywhere |
+| Contrast chart | `python demos/contrast_chart.py` | For every colour family, the first shade that reaches 4.5 to 1 on white and on slate-900, so a colour can be picked by ear |
+| Rounded corners | `python demos/rounded_corners.py` | Every radius, on two backgrounds and at three widths, with which painter this machine used |
+| Playground | `python demos/playground.py` | A scratch pad to edit: change a class string, run it again, hear what happened |
 
-Each widget's own text is the class string that styled it, so a screen reader says what
-produced what, and every example carries the `describe` marker: the window reads itself out
-when it opens, Ctrl+Shift+D reads it again, and Ctrl+Shift+J and Ctrl+Shift+K walk it. The
-sections are colours, fonts, spacing, borders and corners, hover and focus, breakpoints, flex
-and grid layout, and the marker itself.
+The gallery is the one `python -m tkwind` opens. Its window holds every class family at once,
+with the sections colours, fonts, spacing, borders and corners, hover and focus, breakpoints,
+flex and grid layout, and the marker itself. Each widget's own text is the class string that
+styled it, so a screen reader says what produced what, and every example carries the `describe`
+marker: the window reads itself out when it opens, Ctrl+Shift+D reads it again, and
+Ctrl+Shift+J and Ctrl+Shift+K walk it.
 
 `uc.demo()` builds the same window and returns it, if you would rather open it from your own
 code.
@@ -592,7 +599,8 @@ Tk has no way to express them:
   gives a widget either the size it asked for or all the space available, with nothing in
   between to clamp.
 - `divide-*`, `border-t`/`border-b`/`border-l`/`border-r` - Tk borders are drawn on all
-  four sides or not at all.- `-m-*` and `-space-x-*` - a negative margin needs a negative pad, and Tk rejects one
+  four sides or not at all.
+- `-m-*` and `-space-x-*` - a negative margin needs a negative pad, and Tk rejects one
   (`bad pad value "-8": must be positive screen distance`), so the class is refused rather
   than half applied.
 - `sm:` and `xs:` - not offered, see Breakpoints.

@@ -1,14 +1,21 @@
-"""A few styled widgets that describe themselves when the window opens.
+"""A small window that reads itself out when it opens.
 
-Run it from the tkwind folder, then close the window:
+    python demos/describe_demo.py
 
-    py describe_simple.py
+Every widget carries the describe marker, so nothing in this file prints anything:
+the window speaks through NVDA on Windows, and prints the same lines anywhere else.
+Ctrl+Shift+D reads the whole window again, Ctrl+Shift+J and Ctrl+Shift+K walk it one
+widget at a time, and uc.stop_describe() takes the marker off every widget at once.
 """
 
+import os
+import sys
 import tkinter as tk
 from tkinter import ttk
 
-import tkwind as uc
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import tkwind as uc  # noqa: E402
 
 root = tk.Tk()
 root.title("tkwind describe")

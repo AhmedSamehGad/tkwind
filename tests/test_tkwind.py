@@ -7,6 +7,7 @@ On a headless machine run them under a virtual display:
     xvfb-run -a python -m unittest discover -s tests -v
 """
 
+import ast
 import contextlib
 import io
 import os
@@ -2994,6 +2995,39 @@ class AuditTests(unittest.TestCase):
             found = uc.audit(ROOT)
         self.assertEqual(found, [])
         self.assertEqual(buffer.getvalue().strip(), "No problems found.")
+
+
+class DemoTests(unittest.TestCase):
+    """The demos live in demos/, one file each, and say how to run themselves."""
+
+    def setUp(self):
+        self.folder = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demos")
+
+    def test_every_demo_is_one_file_with_a_docstring_and_a_run_line(self):
+        names = sorted(name for name in os.listdir(self.folder)
+                       if name.endswith(".py"))
+        self.assertGreaterEqual(len(names), 3)
+        for name in names:
+            path = os.path.join(self.folder, name)
+            with open(path, encoding="utf-8") as handle:
+                source = handle.read()
+            docstring = ast.get_docstring(ast.parse(source, path))
+            self.assertTrue(docstring, name)
+            self.assertIn("python demos/" + name, docstring, name)
+            compile(source, path, "exec")
+
+    def test_the_gallery_demo_is_the_window_python_m_tkwind_opens(self):
+        with open(os.path.join(self.folder, "gallery.py"), encoding="utf-8") as handle:
+            self.assertIn("uc.demo()", handle.read())
+
+    def test_the_library_still_sits_at_the_root(self):
+        root = os.path.dirname(self.folder)
+        self.assertTrue(os.path.isfile(os.path.join(root, "tkwind.py")))
+        self.assertFalse(os.path.isdir(os.path.join(root, "tkwind")))
+        self.assertTrue(os.path.isdir(os.path.join(root, "tests")))
+        for loose in ("describe_simple.py", "describe_test.py", "test.py"):
+            self.assertFalse(os.path.isfile(os.path.join(root, loose)), loose)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,20 @@
-"""Playground. Change a class string, run it again, see what happens."""
+"""A scratch pad: change a class string, run it again, hear what happened.
 
+    python demos/playground.py
+
+A column, a heading that grows on a wide window, a card and two buttons, all of them
+described by their own class strings. Nothing here is finished; it is the file to
+edit when trying a class string out.
+"""
+
+import os
+import sys
 import tkinter as tk
 from tkinter import ttk
 
-import tkwind as uc
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import tkwind as uc  # noqa: E402
 
 root = tk.Tk()
 root.title("test")

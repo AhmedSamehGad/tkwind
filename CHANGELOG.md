@@ -45,6 +45,16 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 
 ### Demo
 
+- **The demos live in `demos/`**: one file each, run from the repository root, importing the
+  checkout they sit in so none of them needs tkwind installed. The gallery is still what
+  `python -m tkwind` opens; the audit demo builds a window with four deliberate problems and
+  prints what to write instead, and `--fixed` applies every suggested class and audits again; the
+  describe demo reads itself out from the marker alone; the contrast chart prints, for every
+  colour family, the first shade that reaches 4.5 to 1 on white and on slate-900. The scripts that
+  were loose in the repository root moved in with them: `describe_simple.py`,
+  `describe_test.py`, `examples/rounded.py` and `test.py` are now `demos/describe_demo.py`,
+  `demos/describe_by_hand.py`, `demos/rounded_corners.py` and `demos/playground.py`. The library
+  stays at the repository root, so `import tkwind` is unchanged.
 - **`demo()`**: one window that shows every class family in one place, and `python -m tkwind`
   opens it. Each example's own text is the class string that styled it, so the description says
   what produced what, and every example carries the `describe` marker, so the window reads
