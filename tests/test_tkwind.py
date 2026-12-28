@@ -2440,5 +2440,67 @@ class RegressionTests(unittest.TestCase):
             demo.destroy()
 
 
+class DemoWindowTests(unittest.TestCase):
+    """The demo window: one command, every family, labelled for a screen reader."""
+
+    def setUp(self):
+        self.demo = uc.demo()
+
+    def tearDown(self):
+        # a window destroyed with debounced work still waiting leaves timers behind,
+        # and a timer whose command has gone prints a Tcl error when it fires
+        try:
+            for after_id in self.demo.tk.eval("after info").split():
+                self.demo.after_cancel(after_id)
+        except tk.TclError:
+            pass
+        try:
+            self.demo.destroy()
+        except tk.TclError:
+            pass
+
+    def texts(self):
+        return [str(widget.cget("text")) for widget in uc._widgets_in(self.demo)
+                if "text" in widget.keys()]
+
+    def test_every_family_has_its_section(self):
+        texts = self.texts()
+        for title in ("Colours", "Fonts", "Spacing", "Borders and corners",
+                      "Hover and focus", "Breakpoints", "Flex layout", "Describe"):
+            self.assertIn(title, texts)
+
+    def test_each_example_shows_the_class_string_that_styled_it(self):
+        texts = self.texts()
+        for classes in ("bg-slate-900 fg-white", "text-2xl", "p-4", "mx-auto",
+                        "rounded-full border border-slate-400", "hover-bg-blue-700",
+                        "focus-bg-amber-200", "md:text-xl lg:text-2xl 2xl:text-4xl",
+                        "describe"):
+            self.assertIn(classes, texts)
+
+    def test_the_examples_carry_the_describe_marker(self):
+        swatch = [widget for widget in uc._widgets_in(self.demo)
+                  if "text" in widget.keys()
+                  and str(widget.cget("text")) == "bg-rose-500 fg-white"][0]
+        self.assertIn(swatch, uc._MARKED)
+        self.assertIn("Styled by bg-rose-500 fg-white", uc.describe(swatch))
+
+    def test_the_window_describes_itself(self):
+        text = uc.describe_window(self.demo)
+        self.assertIn("Colours", text)
+        self.assertIn("bg-slate-900 fg-white", text)
+        self.assertIn("Breakpoints", text)
+
+    def test_the_window_is_tall_enough_for_what_it_shows(self):
+        self.demo.update_idletasks()
+        self.assertGreaterEqual(self.demo.winfo_reqheight(), uc.DEMO_HEIGHT)
+
+    def test_the_breakpoint_line_follows_the_width(self):
+        status = [widget for widget in uc._widgets_in(self.demo)
+                  if "text" in widget.keys()
+                  and "pixels wide" in str(widget.cget("text"))]
+        self.assertEqual(len(status), 1)
+        self.assertIn("so lg is on", str(status[0].cget("text")))
+
+
 if __name__ == "__main__":
     unittest.main()

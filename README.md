@@ -447,6 +447,23 @@ print call in it at all:
 python describe_simple.py
 ```
 
+## The demo window
+
+One command opens a window that shows every class family at once:
+
+```
+python -m tkwind
+```
+
+Each widget's own text is the class string that styled it, so a screen reader says what
+produced what, and every example carries the `describe` marker: the window reads itself out
+when it opens, Ctrl+Shift+D reads it again, and Ctrl+Shift+J and Ctrl+Shift+K walk it. The
+sections are colours, fonts, spacing, borders and corners, hover and focus, breakpoints, flex
+layout, and the marker itself.
+
+`uc.demo()` builds the same window and returns it, if you would rather open it from your own
+code.
+
 ## What tkwind does not do
 
 These utilities are rejected with `UnknownUtility` instead of being quietly accepted, because

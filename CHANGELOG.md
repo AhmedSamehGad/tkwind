@@ -3,6 +3,26 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
+## Unreleased
+
+### Demo
+
+- **`demo()`**: one window that shows every class family in one place, and `python -m tkwind`
+  opens it. Each example's own text is the class string that styled it, so the description says
+  what produced what, and every example carries the `describe` marker, so the window reads
+  itself out when it opens and the keys and the walk work over it. Colours, fonts, spacing,
+  borders and corners, hover and focus, breakpoints, flex layout and the marker itself each
+  have a section, and a line at the top says which breakpoint the window is at and changes as
+  the window is resized.
+
+### Describe
+
+- **The frames a flex container puts between its children** to distribute free space are an
+  implementation detail, so `describe_window()` and the walk no longer read them out as
+  widgets with no classes on them.
+- **A window closed while its opening reading is still waiting** no longer leaves an `after()`
+  behind, so nothing prints a Tcl error about a command that has gone.
+
 ## 0.2.0
 
 Describe, and the spacing family, in one release. The spacing classes were on PyPI for a

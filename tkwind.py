@@ -1458,6 +1458,15 @@ def _on_destroy_root(root, event):
         except tk.TclError:
             pass
         root._uc_resize_after = None
+    # A window closed before it has settled still has its reading waiting to run,
+    # and an after() that outlives its window prints a Tcl error nobody asked for
+    describe_after = _DESCRIBE_PENDING.pop(root, None)
+    if describe_after:
+        try:
+            root.after_cancel(describe_after)
+        except tk.TclError:
+            pass
+    _WALK.pop(root, None)
 
 
 # Configure fires for every child too, so filter to the window and debounce
@@ -2919,7 +2928,7 @@ def _widgets_in(window):
     except tk.TclError:
         return
     for child in children:
-        if _is_overlay(child):
+        if _is_overlay(child) or getattr(child, "_uc_spacer", False):
             continue
         yield child
         yield from _widgets_in(child)
@@ -3705,6 +3714,207 @@ def _ttk_style(widget, style, variant="", states=None):
 CARD_BG = "bg-white"
 
 
+# The demo window: every class family in one place, each widget labelled with the
+# class string that styled it, so a screen reader says what produced what.
+DEMO_WIDTH = 1040
+DEMO_HEIGHT = 900
+
+
+def _demo_section(parent, title, note, row, column):
+    """One boxed section of the demo: its heading, its note, and the box to fill."""
+    frame = tk.Frame(parent)
+    apply(frame, "bg-white p-2 m-1 border border-slate-200 rounded-lg describe")
+    frame.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
+    heading = tk.Label(frame, text=title, anchor="w")
+    apply(heading, "bg-white fg-slate-900 text-lg font-bold pb-1")
+    heading.pack(fill="x")
+    if note:
+        caption = tk.Label(frame, text=note, anchor="w", justify="left",
+                           wraplength=430)
+        apply(caption, "bg-white fg-slate-500 text-sm pb-2")
+        caption.pack(fill="x")
+    body = tk.Frame(frame)
+    apply(body, "bg-white")
+    body.pack(fill="both", expand=True)
+    return body
+
+
+def _demo_shows(parent, classes, extra="", widget=tk.Label):
+    """A widget whose own text is the class string that styles it."""
+    classes = classes.strip()
+    extra = extra.strip()
+    made = widget(parent, text=classes)
+    style = " ".join(part for part in (classes, extra) if part)
+    if "describe" not in style.split():
+        style += " describe"
+    apply(made, style)
+    return made
+
+
+def _demo_says(parent, classes):
+    """A line naming a class string without applying it, for a container's classes."""
+    label = tk.Label(parent, text=classes, anchor="w", justify="left")
+    apply(label, "bg-white fg-slate-700 text-sm font-bold")
+    return label
+
+
+def demo():
+    """Open one window showing every class family, labelled for a screen reader.
+
+    Every widget's own text is the class string that styled it, and each of them
+    carries the describe marker, so the window reads itself out when it opens. The
+    colours, spacing, fonts, borders, hover and focus states, breakpoints, flex
+    layout and the marker itself are all here.
+    """
+    root = tk.Tk()
+    root.title("tkwind demo")
+    root.geometry("%dx%d" % (DEMO_WIDTH, DEMO_HEIGHT))
+    root.configure(bg=THEME["colors"]["slate"][100])
+
+    page = tk.Frame(root)
+    apply(page, "bg-slate-100 p-2")
+    page.pack(fill="both", expand=True)
+
+    title = tk.Label(page, text="tkwind: every class family in one window", anchor="w")
+    apply(title, "bg-slate-100 fg-slate-900 text-2xl font-bold px-2 pt-2")
+    title.pack(fill="x")
+
+    intro = tk.Label(
+        page, anchor="w", justify="left", wraplength=DEMO_WIDTH - 80,
+        text="Every widget here says, in its own text, the class string that styled it. "
+             "The window reads itself out when it opens. Ctrl+Shift+D reads it again, "
+             "Ctrl+Shift+J and Ctrl+Shift+K walk it one widget at a time, and F8 and "
+             "Shift+F8 walk it the same way.")
+    apply(intro, "bg-slate-100 fg-slate-600 text-sm px-2 pb-2")
+    intro.pack(fill="x")
+
+    board = tk.Frame(page)
+    apply(board, "bg-slate-100")
+    board.pack(fill="both", expand=True)
+    board.columnconfigure(0, weight=1)
+    board.columnconfigure(1, weight=1)
+
+    # Colours
+    body = _demo_section(
+        board, "Colours",
+        "bg-* paints the background and fg-* the text. A colour is a Tailwind family "
+        "and a shade.", 0, 0)
+    for index, classes in enumerate((
+            "bg-slate-900 fg-white", "bg-emerald-600 fg-white", "bg-rose-500 fg-white",
+            "bg-amber-100 fg-slate-900", "bg-sky-700 fg-white",
+            "bg-slate-200 fg-slate-900")):
+        swatch = _demo_shows(body, classes, "px-2 py-1 m-1")
+        swatch.grid(row=index // 2, column=index % 2, sticky="ew", padx=2, pady=2)
+
+    # Fonts
+    body = _demo_section(
+        board, "Fonts",
+        "text-* is the size and font-* the weight. Tk draws normal and bold only, so "
+        "font-semibold and up all come out bold.", 0, 1)
+    scale = tk.Frame(body)
+    apply(scale, "bg-white")
+    scale.pack(fill="x")
+    for classes in ("text-xs", "text-sm", "text-lg", "text-xl", "text-2xl"):
+        _demo_shows(scale, classes, "bg-white").pack(side="left", padx=(0, 8))
+
+    # Spacing
+    body = _demo_section(
+        board, "Spacing",
+        "p-* is the space inside a widget and m-* the space around it. A margin goes on "
+        "the widget's own pack or grid call, so it works with either.", 1, 0)
+    row = tk.Frame(body)
+    apply(row, "bg-white")
+    row.pack(fill="x")
+    for classes in ("p-1", "p-2", "p-4"):
+        _demo_shows(row, classes, "bg-slate-200 m-1").pack(side="left")
+    _demo_shows(body, "mx-auto", "bg-slate-200 m-1").pack()
+
+    # Borders and corners
+    body = _demo_section(
+        board, "Borders and corners",
+        "border sets a width and border-{colour} the colour. rounded-* draws real "
+        "rounded corners, antialiased through Pillow.", 1, 1)
+    for index, classes in enumerate(("border", "border-2 border-blue-600",
+                                     "rounded-lg border",
+                                     "rounded-full border border-slate-400")):
+        edge = _demo_shows(body, classes, "bg-white px-2 py-1 m-1")
+        edge.grid(row=index // 2, column=index % 2, sticky="w", padx=2, pady=2)
+
+    # Hover and focus
+    body = _demo_section(
+        board, "Hover and focus",
+        "hover-* applies while the pointer is over the widget, focus-* while it holds the "
+        "keyboard. Tab to the second button.", 2, 0)
+    for classes in ("hover-bg-blue-700", "focus-bg-amber-200"):
+        button = ttk.Button(body, text=classes)
+        apply(button, "bg-slate-700 fg-white text-sm font-bold px-3 py-1 m-1 "
+              + classes + " describe")
+        button.pack(anchor="w")
+
+    # Breakpoints
+    body = _demo_section(
+        board, "Breakpoints",
+        "A prefixed class applies at that width and every wider one. Widen the window "
+        "and watch both lines change.", 2, 1)
+    _demo_shows(body, "md:text-xl lg:text-2xl 2xl:text-4xl").pack(anchor="w")
+    status = tk.Label(body, text="", anchor="w", justify="left", wraplength=430)
+    apply(status, "bg-white fg-slate-500 text-sm")
+    status.pack(anchor="w")
+
+    def say_width(_event=None):
+        width = root.winfo_width()
+        active = _active_breakpoint(width)
+        status.configure(text="the window is %d pixels wide, so %s is on"
+                         % (width, active or "no breakpoint"))
+
+    root.bind("<Configure>", say_width, add="+")
+    say_width()
+
+    # Flex layout
+    body = _demo_section(
+        board, "Flex layout",
+        "flex makes a container lay its children out. flex-row and flex-col pick the "
+        "direction, gap-* is the space between them.", 3, 0)
+    _demo_says(body, "flex flex-row gap-2 justify-between").pack(fill="x")
+    row = tk.Frame(body)
+    apply(row, "flex flex-row gap-2 justify-between p-2 bg-slate-50")
+    row.pack(fill="x")
+    for name in ("one", "two", "three"):
+        child = tk.Label(row, text=name)
+        apply(child, "bg-slate-200 px-2 py-1 describe")
+    _demo_says(body, "flex flex-col items-start gap-1").pack(fill="x")
+    column = tk.Frame(body)
+    apply(column, "flex flex-col items-start gap-1 p-2 bg-slate-50")
+    column.pack(fill="x")
+    for name in ("stacked one", "stacked two"):
+        child = tk.Label(column, text=name)
+        apply(child, "bg-slate-200 px-2 py-1 describe")
+
+    # Describe
+    body = _demo_section(
+        board, "Describe",
+        "Write describe in a class string and the widget says itself. On Windows it speaks "
+        "through NVDA; anywhere else the lines are printed.", 3, 1)
+    _demo_shows(body, "describe", "bg-slate-200 px-2 py-1").pack(anchor="w")
+
+    again = ttk.Button(body, text="Read the window again")
+    apply(again, "bg-blue-600 fg-white text-sm font-bold px-3 py-1 m-1 describe")
+    again.configure(command=lambda: _read_window(root))
+    again.pack(anchor="w")
+
+    stop = ttk.Button(body, text="stop_describe()")
+    apply(stop, "bg-white fg-slate-700 text-sm font-bold px-3 py-1 m-1 "
+                "border border-slate-300 describe")
+    stop.configure(command=stop_describe)
+    stop.pack(anchor="w")
+
+    root.update_idletasks()
+    # the window is as tall as the sections need, so no section is cut off
+    root.geometry("%dx%d" % (DEMO_WIDTH, max(DEMO_HEIGHT, root.winfo_reqheight())))
+    root.update_idletasks()
+    return root
+
+
 def build_demo():
     """Build the demo window and return (root, widgets)."""
     root = tk.Tk()
@@ -3751,11 +3961,13 @@ def build_demo():
     secondary.pack(side="left", padx=(8, 0))
 
     root.update_idletasks()
+    # the window is as tall as the sections need, so no section is cut off
+    root.geometry("%dx%d" % (DEMO_WIDTH, max(DEMO_HEIGHT, root.winfo_reqheight())))
+    root.update_idletasks()
     return root, {"page": page, "card": card, "heading": heading, "body": body,
                   "divider": divider, "row": row,
                   "primary": primary, "secondary": secondary}
 
 
 if __name__ == "__main__":
-    demo_root, _widgets = build_demo()
-    demo_root.mainloop()
+    demo().mainloop()
