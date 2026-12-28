@@ -9,10 +9,13 @@ On a headless machine run them under a virtual display:
 
 import ast
 import contextlib
+import inspect
 import io
+import shutil
 import os
 import re
 import sys
+import tempfile
 import time
 import unittest
 import warnings
@@ -2220,7 +2223,9 @@ class DescribeKeysTests(unittest.TestCase):
         # the keysym arrives in whichever case, and with whatever other bits are set
         self.press_with("d", self.CAPS_ON)
         self.assertTrue(self.voice.said[0].startswith("The window"))
-        self.assertEqual(uc.DESCRIBE_LETTERS, {"d": "window", "j": "forward", "k": "back"})
+        self.assertEqual(uc.DESCRIBE_LETTERS,
+                         {"d": "window", "a": "audit", "f": "fix",
+                          "j": "forward", "k": "back"})
 
     def test_the_walk_is_on_the_home_row_letters(self):
         self.assertEqual(uc.WALK_FORWARD_KEY, "Ctrl+Shift+J")
@@ -2669,6 +2674,8 @@ class AuditTests(unittest.TestCase):
         finding = found[0]
         self.assertEqual(finding["kind"], "contrast")
         self.assertEqual(finding["widget"], str(label))
+        self.assertIn("file", finding)
+        self.assertIn("line", finding)
         self.assertEqual(finding["replaces"], "fg-slate-400")
         self.assertEqual(finding["classes"], "fg-slate-500")
         self.assertAlmostEqual(finding["measured"]["ratio"], 2.56, places=2)
@@ -2923,6 +2930,77 @@ class AuditTests(unittest.TestCase):
         self.assertNotIn("#", finding["problem"])
         self.assertIn("light", finding["problem"])
 
+    def test_the_finding_says_where_the_widget_was_styled(self):
+        label = tk.Label(self.page, text="Hint")
+        expected = inspect.currentframe().f_lineno + 1
+        uc.apply(label, "bg-white fg-slate-400")
+        label.pack()
+        ROOT.update()
+        finding = self.findings("contrast")[0]
+        self.assertTrue(finding["file"].endswith("test_tkwind.py"))
+        self.assertEqual(finding["line"], expected)
+        self.assertIn("test_tkwind.py line %d" % expected, finding["problem"])
+
+    def test_the_line_reported_is_the_caller_s_not_the_library_s(self):
+        label = tk.Label(self.page, text="Hint")
+        uc.apply(label, "bg-white fg-slate-400")
+        label.pack()
+        ROOT.update()
+        finding = self.findings("contrast")[0]
+        self.assertNotIn(os.sep + "tkwind.py", finding["file"])
+
+    def test_a_widget_styled_inside_the_library_reports_the_line_that_asked_for_it(self):
+        # the demo styles its own widgets, so the nearest line in the caller's own
+        # file is the one that opened it, never a line inside tkwind.py
+        line = inspect.currentframe().f_lineno + 1
+        window = uc.demo()
+        try:
+            found = [finding for finding in uc.audit(window, out=False)
+                     if finding["kind"] == "contrast"]
+        finally:
+            try:
+                for after_id in window.tk.eval("after info").split():
+                    window.after_cancel(after_id)
+            except tk.TclError:
+                pass
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+            ROOT.update()
+        self.assertTrue(found)
+        for finding in found:
+            self.assertNotIn(os.sep + "tkwind.py", finding["file"])
+            self.assertEqual(finding["line"], line)
+            self.assertIn("test_tkwind.py line %d" % line, finding["problem"])
+
+    def test_a_restyled_widget_keeps_the_line_it_was_created_on(self):
+        label = tk.Label(self.page, text="Hint")
+        expected = inspect.currentframe().f_lineno + 1
+        uc.apply(label, "bg-white fg-slate-400")
+        label.pack()
+        ROOT.update()
+        uc.apply(label, "text-sm")
+        ROOT.update()
+        self.assertEqual(self.findings("contrast")[0]["line"], expected)
+
+
+    def test_the_capture_can_be_turned_off(self):
+        self.assertTrue(uc.capture_sites())
+        try:
+            uc.capture_sites(False)
+            label = tk.Label(self.page, text="Hint")
+            uc.apply(label, "bg-white fg-slate-400")
+            label.pack()
+            ROOT.update()
+            finding = self.findings("contrast")[0]
+            self.assertIsNone(finding["file"])
+            self.assertIsNone(finding["line"])
+            self.assertNotIn(" line ", finding["problem"])
+        finally:
+            uc.capture_sites(True)
+        self.assertTrue(uc.capture_sites())
+
     def test_a_widget_can_be_handed_over_instead_of_a_window(self):
         card = tk.Frame(self.page)
         uc.apply(card, "bg-white")
@@ -3028,6 +3106,255 @@ class DemoTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(root, "tests")))
         for loose in ("describe_simple.py", "describe_test.py", "test.py"):
             self.assertFalse(os.path.isfile(os.path.join(root, loose)), loose)
+
+
+class AuditKeyTests(unittest.TestCase):
+    """Ctrl+Shift+A says the audit of the window, and prints it as it always did."""
+
+    AUDIT_KEY = "<Control-Shift-KeyPress-a>"
+    # state 5 is Control and Shift together; state 7 adds Caps Lock
+    CAPS_OFF, CAPS_ON = 5, 7
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh(bg="bg-white")
+        # one widget that both arms the keys and carries a contrast problem
+        self.label = tk.Label(self.page, text="Monthly report", anchor="w")
+        uc.apply(self.label, "bg-white fg-slate-400 text-sm describe")
+        self.label.pack(fill="x")
+        ROOT.update()
+        self.voice.said = []
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def press(self, sequence=None, keysym=None, state=None):
+        """Press a key, keeping what it printed in self.printed."""
+        ROOT.focus_force()
+        ROOT.update()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            if keysym is None:
+                ROOT.event_generate(sequence)
+            else:
+                ROOT.event_generate("<KeyPress>", keysym=keysym, state=state)
+            ROOT.update()
+        self.printed = buffer.getvalue()
+
+    def test_the_key_goes_through_the_letters_table(self):
+        self.assertEqual(uc.AUDIT_WINDOW_KEY, "Ctrl+Shift+A")
+        self.assertEqual(uc.DESCRIBE_LETTERS["a"], "audit")
+        # and it sits with the other three keys, not in a binding of its own
+        self.assertEqual(ROOT.bind("<Control-Shift-A>"), "")
+
+    def test_the_key_says_the_count_then_the_three_lines_then_the_class(self):
+        self.press(self.AUDIT_KEY)
+        said = self.voice.said
+        self.assertEqual(len(said), 5)
+        self.assertEqual(said[0], "1 problem found: 1 contrast.")
+        self.assertIn("its text is slate-400 on white", said[1])
+        self.assertTrue(said[2].startswith("WCAG AA asks for 4.5 to 1"))
+        self.assertTrue(said[3].startswith("Replace fg-slate-400 with fg-slate-500."))
+        self.assertEqual(said[4], "The last class to paste is fg-slate-500.")
+
+    def test_the_key_fires_with_caps_lock_off_and_on(self):
+        for keysym in ("a", "A"):
+            for state in (self.CAPS_OFF, self.CAPS_ON):
+                mark = len(self.voice.said)
+                self.press(keysym=keysym, state=state)
+                said = self.voice.said[mark:]
+                self.assertEqual(len(said), 5, (keysym, state, said))
+                self.assertTrue(said[0].startswith("1 problem found"), (keysym, state))
+
+    def test_altgr_does_not_audit(self):
+        mark = len(self.voice.said)
+        self.press(keysym="a", state=self.CAPS_OFF | uc.ALT_STATE)
+        self.assertEqual(self.voice.said[mark:], [])
+
+    def test_the_terminal_still_gets_the_printout(self):
+        self.press(self.AUDIT_KEY)
+        printed = [line for line in self.printed.splitlines() if line]
+        self.assertIn("its text is slate-400 on white", printed[0])
+        self.assertEqual(printed[-1], "1 problem found: 1 contrast.")
+
+    def test_the_printout_is_unchanged_by_the_key(self):
+        self.press(self.AUDIT_KEY)
+        called = io.StringIO()
+        with contextlib.redirect_stdout(called):
+            uc.audit(ROOT)
+        self.assertEqual(self.printed, called.getvalue())
+
+    def test_a_window_with_no_problems_says_so_in_one_line(self):
+        uc.apply(self.label, "fg-slate-900")
+        ROOT.update()
+        self.press(self.AUDIT_KEY)
+        self.assertEqual(self.voice.said, ["No problems found."])
+
+    def test_with_no_voice_only_the_printout_happens(self):
+        uc._SPEECH = FakeVoice(running=False)
+        self.press(self.AUDIT_KEY)
+        self.assertEqual(uc._SPEECH.said, [])
+        self.assertIn("1 problem found", self.printed)
+
+    def test_the_spoken_form_is_the_count_then_three_lines_each(self):
+        findings = [
+            {"kind": "contrast", "problem": "P1", "why": "W1", "fix": "F1",
+             "classes": "fg-slate-500"},
+            {"kind": "target-size", "problem": "P2", "why": "W2", "fix": "F2",
+             "classes": "px-2 py-1"},
+        ]
+        self.assertEqual(uc._audit_spoken(findings),
+                         ["2 problems found: 1 contrast and 1 target size.",
+                          "P1", "W1", "F1", "P2", "W2", "F2",
+                          "The last class to paste is px-2 py-1."])
+        self.assertEqual(uc._audit_spoken([]), ["No problems found."])
+
+
+class AuditFixKeyTests(unittest.TestCase):
+    """Ctrl+Shift+F fixes the live window and writes a corrected copy beside the source."""
+
+    FIX_KEY = "<Control-Shift-KeyPress-f>"
+
+    # a small application, written to a real file so the copy has somewhere to go
+    SOURCE = '''import tkinter as tk
+
+import tkwind as uc
+
+
+def build(parent):
+    card = tk.Frame(parent)
+    uc.apply(card, "bg-white p-4")
+    card.pack(fill="both", expand=True)
+    hint = tk.Label(card, text="Use the email", anchor="w")
+    uc.apply(hint, "bg-white fg-slate-400 text-sm")
+    hint.pack(fill="x")
+    built = tk.Label(card, text="Built from parts", anchor="w")
+    uc.apply(built, "bg-white " + "fg-slate-400")
+    built.pack(fill="x")
+    return card
+'''
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh(bg="bg-white")
+        self.folder = tempfile.mkdtemp(prefix="tkwind-audit-")
+        self.path = os.path.join(self.folder, "app.py")
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write(self.SOURCE)
+        namespace = {"__name__": "app", "__file__": self.path}
+        with open(self.path, encoding="utf-8") as handle:
+            exec(compile(handle.read(), self.path, "exec"), namespace)
+        # the window is built by the file, so every widget carries its line
+        self.mark = tk.Label(self.page, text="arm the keys")
+        uc.apply(self.mark, "bg-white fg-slate-900 describe")
+        self.mark.pack()
+        namespace["build"](self.page)
+        ROOT.update()
+        self.voice.said = []
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def press(self):
+        ROOT.focus_force()
+        ROOT.update()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ROOT.event_generate(self.FIX_KEY)
+            ROOT.update()
+        self.printed = buffer.getvalue()
+
+    def copy_path(self):
+        return os.path.join(self.folder, "app.audit-fixed.py")
+
+    def test_the_key_is_in_the_letters_table(self):
+        self.assertEqual(uc.FIX_WINDOW_KEY, "Ctrl+Shift+F")
+        self.assertEqual(uc.DESCRIBE_LETTERS["f"], "fix")
+        self.assertEqual(ROOT.bind("<Control-Shift-F>"), "")
+
+    def test_the_window_is_fixed_and_the_audit_comes_back_clean(self):
+        self.assertEqual(len(uc.audit(ROOT, out=False)), 2)
+        self.press()
+        self.assertEqual(uc.audit(ROOT, out=False), [])
+
+    def test_it_says_what_was_fixed_and_where_the_copy_went(self):
+        self.press()
+        said = self.voice.said
+        self.assertEqual(len(said), 2)
+        self.assertEqual(said[0], "2 problems fixed: fg-slate-500.")
+        self.assertIn("A corrected copy is in", said[1])
+        self.assertIn("app.audit-fixed.py", said[1])
+        self.assertIn("1 line rewritten", said[1])
+        self.assertIn("1 class could not be placed there", said[1])
+
+    def test_the_copy_holds_the_fix_and_leaves_the_original_alone(self):
+        with open(self.path, "rb") as handle:
+            before = handle.read()
+        self.press()
+        with open(self.path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+        with open(self.copy_path(), encoding="utf-8") as handle:
+            copy = handle.read()
+        self.assertIn('uc.apply(hint, "bg-white fg-slate-500 text-sm")', copy)
+        # built from two strings, so its class string is not on the line and is
+        # left exactly as it was rather than guessed at
+        self.assertIn('uc.apply(built, "bg-white " + "fg-slate-400")', copy)
+        self.assertEqual(len(copy.splitlines()), len(self.SOURCE.splitlines()))
+
+    def test_the_copy_is_the_only_file_written(self):
+        before = sorted(os.listdir(self.folder))
+        uc.audit(ROOT, out=False)
+        self.assertEqual(sorted(os.listdir(self.folder)), before)
+        self.press()
+        self.assertEqual(sorted(os.listdir(self.folder)),
+                         sorted(before + ["app.audit-fixed.py"]))
+
+    def test_nothing_to_fix_writes_nothing(self):
+        self.press()
+        os.remove(self.copy_path())
+        before = sorted(os.listdir(self.folder))
+        self.press()
+        self.assertEqual(sorted(os.listdir(self.folder)), before)
+        self.assertEqual(self.voice.said[-1], "Nothing to fix.")
+
+    def test_it_prints_what_it_says(self):
+        self.press()
+        printed = [line for line in self.printed.splitlines() if line]
+        self.assertEqual(printed[-2], "2 problems fixed: fg-slate-500.")
+        self.assertIn("app.audit-fixed.py", printed[-1])
 
 
 if __name__ == "__main__":

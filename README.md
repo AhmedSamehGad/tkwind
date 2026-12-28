@@ -401,10 +401,18 @@ voice can be reached.
 
 ### The whole window, and the walk through it
 
-Three keys work on any window that has a marked widget in it:
+Five keys work on any window that has a marked widget in it:
 
 - **Ctrl+Shift+D** reads the whole window again, in the same two phases as the opening: the shape
   of the window first, then every widget in full, and the walk starts again from the top.
+- **Ctrl+Shift+A** audits the window: it says how many problems were found, then each finding in
+  its three lines, then the class string to paste for the last one. The terminal still prints the
+  whole audit, with the same findings and the count at the end; the key adds the voice to it, and
+  in a window with no problems it says so in one line.
+- **Ctrl+Shift+F** fixes the window: it puts every suggested class on the widget it belongs to,
+  audits the window again, writes a corrected copy of the source beside the original, and says in
+  two lines what was fixed and where the copy went. It never asks a question and never touches the
+  original file.
 - **Ctrl+Shift+J** and **Ctrl+Shift+K** walk the window one widget at a time, forwards and back,
   reading each one as it lands on it. J and K sit next to each other on the home row and J carries
   the physical bump, so they are found without looking and without leaving the keyboard. The walk
@@ -414,8 +422,8 @@ Three keys work on any window that has a marked widget in it:
   again from the top once the window has been described.
 - **F8** and **Shift+F8** walk it the same way, for anyone used to them.
 
-Any of the three stops the opening run wherever it has got to: the rest of the queued lines are
-cut, and the key does what it says. After an interruption the walk is at the top, so the next
+Any of the keys stops the opening run, or a reading that is still going, wherever it has got to:
+the rest of the queued lines are cut, and the key does what it says. After an interruption the walk is at the top, so the next
 Ctrl+Shift+J gives the first widget and Ctrl+Shift+K the last. The controller NVDA exposes has no
 way to say which line is being spoken, so the run cannot know how far it got; the walk starting
 from the top is the one place it can pick up from.
@@ -429,8 +437,9 @@ Control and Shift bits. Caps Lock is not one of the bits it looks at, so neither
 case the keyboard happens to report can break it.
 
 Ctrl+Tab would have been the obvious key for the walk, but ttk's own Notebook already cycles its
-tabs with it. Tk, ttk and Windows leave Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K alone, and
-NVDA only takes a key while its own modifier is held down, so these reach the application.
+tabs with it. Tk, ttk and Windows leave Ctrl+Shift+D, Ctrl+Shift+A, Ctrl+Shift+F, Ctrl+Shift+J and
+Ctrl+Shift+K alone, and NVDA only takes a key while its own modifier is held down, so these reach
+the application.
 
 The same picture is a call, for anything that wants it in code:
 
@@ -497,13 +506,18 @@ matters, and the class to write instead. This is a real run over a card with a h
 small button and a Continue button:
 
 ```
-A label reading "Use the email you signed up with": its text is slate-400 on white, 2.6 to 1.
+A label reading "Use the email you signed up with", at app.py line 17: its text is slate-400 on white, 2.6 to 1.
 WCAG AA asks for 4.5 to 1 at this text size, so the letters are hard to make out.
 Replace fg-slate-400 with fg-slate-500.
 ```
 
+The file and line are where the widget was styled, which is the line to go and change. tkwind
+records it in `apply()`, from the first frame outside its own code, so a finding points into your
+source and never at the library's insides. The walk costs about 5 microseconds per styled widget,
+once, when the window is built; `uc.capture_sites(False)` turns it off and no location is reported.
+
 The findings come back as data too, one dictionary each, with the widget's path, the three lines,
-the class to paste, the class it replaces, and the numbers it was measured from:
+the class to paste, the class it replaces, the file and line, and the numbers it was measured from:
 
 ```python
 for finding in uc.audit(window, out=False):
@@ -512,17 +526,32 @@ for finding in uc.audit(window, out=False):
 
 ```python
 {'widget': '.!frame.!label2', 'kind': 'contrast',
- 'problem': 'A label reading "Use the email you signed up with": its text is slate-400 on white, 2.6 to 1.',
+ 'problem': 'A label reading "Use the email you signed up with", at app.py line 17: its text is slate-400 on white, 2.6 to 1.',
  'why': 'WCAG AA asks for 4.5 to 1 at this text size, so the letters are hard to make out.',
  'fix': 'Replace fg-slate-400 with fg-slate-500.',
  'classes': 'fg-slate-500', 'replaces': 'fg-slate-400',
+ 'file': '/home/you/app.py', 'line': 17,
  'measured': {'ratio': 2.56, 'required': 4.5, 'text_colour': '#94a3b8',
-              'background': '#ffffff', 'fix_ratio': 4.76, 'text_size_px': 14}}
+              'background': '#ffffff', 'fix_colour': '#64748b',
+              'fix_ratio': 4.76, 'text_size_px': 14}}
 ```
 
 Nothing here needs a screen reader to be installed: it measures the colours and sizes Tk actually
 painted. The last line of a run counts what was found, and a window with nothing wrong says
 `No problems found.`
+
+In a window that carries the describe marker, **Ctrl+Shift+A** says the same audit out loud: the
+count first, then each finding in its three lines, then the class to paste for the last one, and a
+window with nothing wrong says `No problems found.` The printout happens either way; the key adds
+the voice.
+
+**Ctrl+Shift+F** then puts every class the audit suggested on the widget it belongs to, audits the
+window again, and writes a corrected copy of the source beside the original, named
+`app.audit-fixed.py`. It says two lines: what was fixed, and where the copy went. The original file
+is never opened for writing, and the copy only holds a change it is sure of. Where a class string
+was built from variables, or spread over two `apply()` calls, the class string is not on the line
+verbatim: that line is left exactly as it was and the spoken line says how many classes could not be
+placed there. Guessing at a line you cannot check is worse than saying so.
 
 ### What it checks
 
@@ -580,8 +609,8 @@ The gallery is the one `python -m tkwind` opens. Its window holds every class fa
 with the sections colours, fonts, spacing, borders and corners, hover and focus, breakpoints,
 flex and grid layout, and the marker itself. Each widget's own text is the class string that
 styled it, so a screen reader says what produced what, and every example carries the `describe`
-marker: the window reads itself out when it opens, Ctrl+Shift+D reads it again, and
-Ctrl+Shift+J and Ctrl+Shift+K walk it.
+marker: the window reads itself out when it opens, Ctrl+Shift+D reads it again, Ctrl+Shift+A
+audits it, Ctrl+Shift+F fixes it, and Ctrl+Shift+J and Ctrl+Shift+K walk it.
 
 `uc.demo()` builds the same window and returns it, if you would rather open it from your own
 code.

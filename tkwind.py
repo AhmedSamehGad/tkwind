@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import time
 import warnings
 import weakref
@@ -2355,6 +2356,87 @@ def _apply_style(widget, style, reset=False):
         _show_state(widget)
 
 
+# --- where a widget was styled ----------------------------------------------
+#
+# An audit that says "a label reading Monthly report" is not enough for someone who
+# cannot see the window: the next step is the line in their own file that put the
+# class string on the widget, so they can go and change it. apply() records the
+# caller's file and line the first time a widget is styled, and the audit reads it
+# back. A widget this library styles itself, as the demo does, reports the nearest
+# line in the caller's own file: the line that asked for the window.
+
+# This library's own file, and the standard library's directory: a frame in either
+# is not the caller's line, so the walk past it goes on
+_THIS_FILE = os.path.normcase(os.path.abspath(__file__))
+_STDLIB_DIR = os.path.normcase(os.path.dirname(os.path.abspath(os.__file__)))
+
+
+def _inside_library(filename):
+    """True for a frame in this file or in the standard library."""
+    path = os.path.normcase(os.path.abspath(filename))
+    return path == _THIS_FILE or path.startswith(_STDLIB_DIR + os.sep)
+
+
+def _call_site(depth=1):
+    """The first frame outside this library and the standard library, as (file, line).
+
+    Walking the frames costs a couple of microseconds and nothing else: no source is
+    read, and no traceback is built. See the note in apply() for the measurement.
+    """
+    frame = sys._getframe(depth)
+    while frame is not None:
+        filename = frame.f_code.co_filename
+        if not _inside_library(filename):
+            return filename, frame.f_lineno
+        frame = frame.f_back
+    return None
+
+
+# On by default: the walk is cheap and the location is what makes a finding usable
+_CAPTURE_SITES = True
+
+
+def capture_sites(on=None):
+    """Turn recording where each widget was styled on or off, and report which it is.
+
+    With no argument it says whether the recording is on. On, which is the default,
+    every widget styled from now on remembers the file and line of the apply() call,
+    and audit() reports it; off, nothing is recorded and no location is reported.
+    Turning it on again records from that point, so widgets styled while it was off
+    have no location.
+    """
+    global _CAPTURE_SITES
+    if on is not None:
+        _CAPTURE_SITES = bool(on)
+    return _CAPTURE_SITES
+
+
+def _site_of(widget):
+    """Where a widget was styled, as (file, line), or None when it is not known.
+
+    It rides on the widget itself rather than in a table keyed by widget: an
+    attribute costs one dictionary store, where a WeakKeyDictionary costs a weak
+    reference and its callback on every styled widget in the application.
+    """
+    return getattr(widget, "_uc_site", None)
+
+
+def _short_path(filename):
+    """A path as an editor would open it: relative to here when that is shorter."""
+    try:
+        path = os.path.relpath(filename)
+    except (ValueError, OSError):
+        path = filename
+    if path.startswith(".."):
+        path = os.path.basename(filename)
+    return path
+
+
+def _site_words(site):
+    """'app.py line 42': the file as an editor would open it, and the line."""
+    return "%s line %d" % (_short_path(site[0]), site[1])
+
+
 def apply(widget, classes="", **overrides):
     """Style a widget from a class string and return the resolved style.
 
@@ -2362,7 +2444,19 @@ def apply(widget, classes="", **overrides):
     before it, and a class the new string does not mention keeps what it had. Only
     an empty class string takes anything away, and a breakpoint that stops applying
     still drops its own classes.
+
+    The first time a widget is styled, the caller's file and line are recorded, so
+    audit() can point at the line that put the class string on it. That is a walk of
+    one or two frames and a tuple on the widget, not a traceback: measured at about
+    5 microseconds per styled widget, against 65 for a bare apply() on a virtual
+    display, so a 200 widget window pays about a millisecond once and nothing after
+    that. uc.capture_sites(False) turns it off for an application that would rather
+    not pay it; audit() then reports no location.
     """
+    if _CAPTURE_SITES and getattr(widget, "_uc_site", None) is None:
+        site = _call_site()
+        if site is not None:
+            widget._uc_site = site
     parsed = parse(classes)
     record = getattr(widget, "_uc_record", None)
     if record is None:
@@ -2904,13 +2998,17 @@ OPENING_DELAY_MS = 600
 # the two phases can be told apart by ear
 DETAIL_BRIDGE = "Now the details, one widget at a time."
 
-# The whole window, and the walk through it one widget at a time. The walk sits
-# on J and K: they are next to each other on the home row, J carries the physical
-# bump, and both are under the hand without looking. Ctrl+Tab is taken by ttk's
-# own Notebook, which cycles its tabs with it, and a bare letter is never bound
-# because it would be typed into an Entry and lost. NVDA only takes a key while
-# its own modifier is held, so these reach the application.
+# The whole window, the audit of it, the fixes it suggests, and the walk through it
+# one widget at a time. The walk sits on J and K: they are next to each other on the
+# home row, J carries the physical bump, and both are under the hand without looking.
+# The three readings of the window sit together on D, A and F, so the same hand finds
+# the picture, the problems and the repair. Ctrl+Tab is taken by ttk's own Notebook,
+# which cycles its tabs with it, and a bare letter is never bound because it would be
+# typed into an Entry and lost. NVDA only takes a key while its own modifier is held,
+# so these reach the application.
 DESCRIBE_WINDOW_KEY = "Ctrl+Shift+D"
+AUDIT_WINDOW_KEY = "Ctrl+Shift+A"
+FIX_WINDOW_KEY = "Ctrl+Shift+F"
 WALK_FORWARD_KEY = "Ctrl+Shift+J"
 WALK_BACK_KEY = "Ctrl+Shift+K"
 
@@ -2928,7 +3026,8 @@ ALT_STATE = 0x0008
 # Which letter does what. The key is the lowercased keysym, because the keyboard
 # reports a shifted letter in whichever case it likes: with Caps Lock on it is
 # the lower one, and on this machine it is the upper one.
-DESCRIBE_LETTERS = {"d": "window", "j": "forward", "k": "back"}
+DESCRIBE_LETTERS = {"d": "window", "a": "audit", "f": "fix",
+                   "j": "forward", "k": "back"}
 
 # The last keypress each window ran, so a key bound both plainly and with Caps
 # Lock held is still one step where a platform runs both patterns
@@ -3315,6 +3414,10 @@ def _run_key(root, action, event):
     _KEYS_LAST[root] = serial
     if action == "window":
         _read_window(root)
+    elif action == "audit":
+        _speak_audit(root)
+    elif action == "fix":
+        _fix_audit(root)
     elif action == "forward":
         _walk(root, 1)
     else:
@@ -3714,13 +3817,26 @@ def audit(window=None, out=True):
 
     Every finding is three lines, so it can be heard once and acted on: what is
     wrong, why it matters, and the class string that puts it right, which is
-    ready to paste into the widget's own class string. `out=True` prints them;
-    the findings are returned as a list of dictionaries either way, one per
-    finding, with the widget's path, the three lines, the class to paste and the
-    numbers it was measured from.
+    ready to paste into the widget's own class string. Each finding also names
+    the file and line where the widget was styled, so the line to change can be
+    gone straight to, and `file` and `line` are fields of the returned
+    dictionary as well. `out=True` prints the findings; they are returned as a
+    list of dictionaries either way, with the widget's path, the three lines, the
+    class to paste, the file and line, and the numbers each was measured from.
 
     A window is the usual argument; a widget works too, and then it is checked
     along with everything inside it.
+
+    In a window that carries the describe marker, Ctrl+Shift+A says the same
+    audit out loud: how many problems were found, each finding in its three
+    lines, and the class to paste for the last one. Ctrl+Shift+F puts every class
+    it suggested on the widget it belongs to, audits the window again, and says
+    in one line what was fixed. The printout is unchanged either way, and with no
+    voice the terminal is all there is.
+
+    Nothing here writes to a file: the location is reported so that the class can
+    be pasted into the source by hand, which is the only way a running library
+    could be sure it was editing the line it meant to.
 
     Only what tkwind can measure is checked: the contrast of text against the
     background actually painted, the size of anything clickable, a focusable
@@ -3773,8 +3889,11 @@ def _audit_widget(window, widget):
 
 def _finding(window, widget, kind, problem, why, fix, classes, replaces=None,
              measured=None):
+    site = _site_of(widget)
     return {"widget": str(widget), "kind": kind, "problem": problem, "why": why,
             "fix": fix, "classes": classes, "replaces": replaces,
+            "file": site[0] if site else None,
+            "line": site[1] if site else None,
             "measured": measured or {}}
 
 
@@ -3787,6 +3906,10 @@ def _audit_name(window, widget):
         # the full stop _shown_text adds after the closing quote, which a colon
         # in front of "its text is" would only double up
         words = words[:-1]
+    site = _site_of(widget)
+    if site is not None:
+        # the line to change, so the finding can be acted on without hunting for it
+        words += ", at " + _site_words(site)
     return words
 
 
@@ -4209,6 +4332,212 @@ def _tk_focus_ring(widget):
 
 
 # --- saying the findings ----------------------------------------------------
+
+def _speak_audit(root):
+    """Say this window's audit out loud, and print it as it has always printed.
+
+    The printout is audit()'s own and is left exactly as it is: the key adds a
+    voice to it rather than replacing it. With no voice there is nothing to add,
+    and the terminal already has the findings.
+    """
+    window = _focus_window() or root
+    findings = audit(window)
+    _say_lines(_audit_spoken(findings))
+
+
+def _fix_audit(root):
+    """Put every class the audit suggests on the widget it belongs to, audit the
+    window again, write a corrected copy of the source beside the original, and say
+    in two lines what was fixed and where the copy went.
+
+    This is demos/audit_demo.py --fixed, reachable from the window itself. The
+    widgets are changed through apply(), and the source is never touched: the only
+    file written is a new one, named <name>.audit-fixed<extension>, beside the file
+    that styled the widget. A line whose class string is not there verbatim, because
+    it was built from variables or spread over two calls, is left exactly as it was
+    and counted as not placed.
+    """
+    window = _focus_window() or root
+    applied = []
+    for finding in audit(window, out=False):
+        try:
+            widget = window.nametowidget(finding["widget"])
+        except (tk.TclError, KeyError):
+            continue
+        record = getattr(widget, "_uc_record", None) or {}
+        applied.append({"finding": finding, "widget": widget,
+                        "classes": record.get("classes") or "",
+                        "site": _site_of(widget)})
+        apply(widget, finding["classes"])
+    if not applied:
+        print("Nothing to fix.")
+        _say_lines(["Nothing to fix."])
+        return
+    try:
+        window.update_idletasks()
+    except tk.TclError:
+        pass
+    # the window as it is now, printed the same way an audit always prints
+    remaining = audit(window)
+    summary = _fixed_summary([entry["finding"]["classes"] for entry in applied],
+                             remaining)
+    copies = _write_fixed_copies(applied)
+    print(summary)
+    print(copies)
+    _say_lines([summary, copies])
+
+
+def _fixed_summary(fixed, remaining):
+    """One line: how many were fixed, the class that went on each, and what is left."""
+    classes = []
+    for name in fixed:
+        if name not in classes:
+            classes.append(name)
+    line = "%d problem%s fixed: %s." % (
+        len(fixed), "" if len(fixed) == 1 else "s", _join(classes))
+    if remaining:
+        line += " %d problem%s left." % (
+            len(remaining), "" if len(remaining) == 1 else "s")
+    return line
+
+
+# --- the corrected copy of the source ---------------------------------------
+#
+# A blind developer cannot look at the file to see whether the copy is right, so
+# the copy is only ever made where the answer is certain: the widget's class string
+# has to be on the recorded line exactly as it was written, once, and the class the
+# finding names has to be in it. Anything else is left alone and said out loud.
+# Nothing here opens the original for writing, and no other path in the library
+# writes a file at all.
+
+FIXED_SUFFIX = ".audit-fixed"
+
+
+def _write_fixed_copies(applied):
+    """Write a corrected copy beside each source file, and say where it went."""
+    edits = {}
+    sources = {}
+    unplaced = 0
+    for entry in applied:
+        site = entry["site"]
+        if site is None:
+            unplaced += 1
+            continue
+        path, number = site
+        lines = sources.get(path)
+        if lines is None:
+            lines = sources[path] = _source_lines(path)
+        if lines is None or not 1 <= number <= len(lines):
+            unplaced += 1
+            continue
+        key = (path, number)
+        state = edits.get(key)
+        if state is None:
+            state = {"text": lines[number - 1], "classes": entry["classes"]}
+        classes = _changed_classes(state["classes"], entry["finding"])
+        if (classes is None or not state["classes"]
+                or state["text"].count(state["classes"]) != 1):
+            # built from variables, split over two calls, or two identical class
+            # strings on one line: none of those can be placed without guessing
+            unplaced += 1
+            continue
+        state["text"] = state["text"].replace(state["classes"], classes, 1)
+        state["classes"] = classes
+        edits[key] = state
+    rewritten = 0
+    written = []
+    for (path, number), state in edits.items():
+        if state["text"] == sources[path][number - 1]:
+            continue
+        rewritten += 1
+        written.append(path)
+    copies = []
+    for path in dict.fromkeys(written):
+        target = _copy_path(path)
+        if target is None:
+            continue
+        lines = list(sources[path])
+        for (other, number), state in edits.items():
+            if other == path:
+                lines[number - 1] = state["text"]
+        try:
+            with open(target, "w", encoding="utf-8", newline="") as handle:
+                handle.write("".join(lines))
+        except OSError:
+            continue
+        copies.append(target)
+    return _copy_words(copies, rewritten, unplaced)
+
+
+def _source_lines(path):
+    """The lines of a source file, endings kept, or None when it cannot be read."""
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            return handle.readlines()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _changed_classes(classes, finding):
+    """The class string with this finding's change written into it, or None."""
+    tokens = classes.split()
+    replaces = finding.get("replaces")
+    if not replaces:
+        # a class added rather than swapped, which goes on the end where it wins
+        return classes + " " + finding["classes"]
+    if replaces not in tokens:
+        return None
+    tokens[tokens.index(replaces)] = finding["classes"]
+    return " ".join(tokens)
+
+
+def _copy_path(path):
+    """<name>.audit-fixed<extension> beside the original, never the original."""
+    stem, extension = os.path.splitext(path)
+    target = stem + FIXED_SUFFIX + extension
+    if os.path.abspath(target) == os.path.abspath(path):
+        return None
+    return target
+
+
+def _copy_words(copies, rewritten, unplaced):
+    """One line about the copy: where it went, how much went in, what did not."""
+    if not copies:
+        if rewritten:
+            # the lines were worked out but the file could not be written beside them
+            return "The corrected copy could not be written beside the source."
+        return ("No corrected copy was written: the class strings are not on their "
+                "own line in the source.")
+    where = _join([_short_path(path) for path in copies])
+    line = "A corrected copy is in %s, %d line%s rewritten." % (
+        where, rewritten, "" if rewritten == 1 else "s")
+    if unplaced:
+        line += " %d class%s could not be placed there." % (
+            unplaced, "" if unplaced == 1 else "es")
+    return line
+
+
+def _say_lines(lines):
+    """Speak these lines, if there is a voice. Printing is the caller's business."""
+    voice = _voice()
+    if voice is None:
+        return
+    voice.cancel()
+    for line in lines:
+        voice.speak(line)
+
+
+def _audit_spoken(findings):
+    """The audit as it is said: the count, then each finding in its three lines,
+    then the class to paste for the last one."""
+    if not findings:
+        return ["No problems found."]
+    lines = [_findings_summary(findings)]
+    for finding in findings:
+        lines.extend((finding["problem"], finding["why"], finding["fix"]))
+    lines.append("The last class to paste is %s." % findings[-1]["classes"])
+    return lines
+
 
 def _print_findings(findings):
     if not findings:
