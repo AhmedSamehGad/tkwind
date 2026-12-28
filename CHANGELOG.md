@@ -5,15 +5,30 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 
 ## Unreleased
 
+### Grid
+
+- **`grid`**: a container lays its children out in Tk's own grid. The children fill it row by
+  row in creation order, the way CSS auto-placement does, and `grid-cols-1` to `grid-cols-12`
+  set equal-width columns that share the container's width as it resizes.
+- **`col-span-*` and `row-span-*`**: a child takes more than one column or more than one row,
+  and a child that no longer fits in what is left of a row starts the next one. A span wider
+  than the grid is held to the grid's width.
+- **`gap-*` inside a grid container** is the space between the columns and between the rows,
+  with `gap-x-*` and `gap-y-*` for one axis, nothing added around the outside, and a child's
+  own margin adding to it.
+- **A child the application places itself** with its own `grid()` call keeps its place, and the
+  cells it covers stay out of the auto-placement. Taking `grid` off the container hands the
+  children back to plain geometry, so `md:grid-cols-2` can reshape a form as the window grows.
+
 ### Demo
 
 - **`demo()`**: one window that shows every class family in one place, and `python -m tkwind`
   opens it. Each example's own text is the class string that styled it, so the description says
   what produced what, and every example carries the `describe` marker, so the window reads
   itself out when it opens and the keys and the walk work over it. Colours, fonts, spacing,
-  borders and corners, hover and focus, breakpoints, flex layout and the marker itself each
-  have a section, and a line at the top says which breakpoint the window is at and changes as
-  the window is resized.
+  borders and corners, hover and focus, breakpoints, flex and grid layout and the marker
+  itself each have a section, and a line at the top of the breakpoints section says which
+  breakpoint the window is at and changes as the window is resized.
 
 ### Describe
 

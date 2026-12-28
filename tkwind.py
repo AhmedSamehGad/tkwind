@@ -448,6 +448,21 @@ def _utility(name):
     if name == "flex-wrap":
         return {"flex": True, "wrap": True}
 
+    if name == "grid":
+        return {"grid": True}
+
+    if name.startswith("grid-cols-"):
+        count = _grid_count(name[10:])
+        return {"grid": True, "grid_cols": count} if count else None
+
+    if name.startswith("col-span-"):
+        count = _grid_count(name[9:])
+        return {"col_span": count} if count else None
+
+    if name.startswith("row-span-"):
+        count = _grid_count(name[9:])
+        return {"row_span": count} if count else None
+
     if name.startswith("gap-"):
         rest = name[4:]
         for prefix, key in (("x-", "gap_x"), ("y-", "gap_y")):
@@ -1397,6 +1412,164 @@ def _rebuild_flex(container, config):
         _pack_into_flex(child, config, getattr(child, "_uc_resolved", None) or {})
 
 
+# --------------------------------------------------------------- grid layout
+
+# Tailwind stops at twelve columns, and so does this
+_GRID_MAX = 12
+
+
+def _grid_count(text):
+    """The number in a grid-cols-*, col-span-* or row-span-* class, or None."""
+    if text.isdigit():
+        count = int(text)
+        if 1 <= count <= _GRID_MAX:
+            return count
+    return None
+
+
+def _grid_config(style):
+    """How many columns a container asks for, or None when it is not a grid."""
+    if not style.get("grid"):
+        return None
+    return {"cols": style.get("grid_cols") or 1}
+
+
+def _apply_grid(widget, style):
+    """Lay a grid container's children out, and put a child in its parent's grid."""
+    fresh = _grid_config(style)
+    if not fresh:
+        config = getattr(widget, "_tkwind_grid", None)
+        if config is not None:
+            _stop_grid(widget, config)
+    else:
+        config = getattr(widget, "_tkwind_grid", None)
+        if config is None:
+            widget._tkwind_grid = fresh
+            _grid_columns(widget, fresh)
+        elif config["cols"] != fresh["cols"]:
+            config["cols"] = fresh["cols"]
+            _grid_columns(widget, fresh)
+        _grid_place(widget, fresh)
+    parent = getattr(getattr(widget, "master", None), "_tkwind_grid", None)
+    if parent:
+        # a span this child just gained or lost moves everything after it
+        _grid_place(widget.master, parent)
+
+
+def _grid_columns(container, config):
+    """Equal-width columns, and every column the container no longer has let go."""
+    cols = config["cols"]
+    for index in range(_GRID_MAX):
+        wanted = index < cols
+        try:
+            container.grid_columnconfigure(
+                index, weight=1 if wanted else 0,
+                uniform="tkwind" if wanted else "")
+        except tk.TclError:
+            return
+
+
+def _grid_place(container, config):
+    """Fill the grid row by row in creation order, the way CSS auto-placement does.
+
+    A child takes the first cell that is free and that its col-span-* and
+    row-span-* fit in. The margin and the container's gap are added by the same
+    geometry wrapper that handles a plain grid, so a gap lands between cells and
+    not around the outside.
+    """
+    cols = max(1, config["cols"])
+    occupied = set()
+    row = 0
+    column = 0
+    for child in container.winfo_children():
+        if _is_overlay(child) or getattr(child, "_uc_spacer", False):
+            continue
+        if not getattr(child, "_uc_grid_placed", False):
+            manager = child.winfo_manager()
+            if manager:
+                # the application placed this one itself, so it keeps its place and
+                # the cells it covers stay out of the auto-placement
+                info = child.grid_info() if manager == "grid" else {}
+                if info:
+                    occupied |= {(info.get("row", 0) + down,
+                                  info.get("column", 0) + across)
+                                 for down in range(info.get("rowspan", 1))
+                                 for across in range(info.get("columnspan", 1))}
+                continue
+        style = getattr(child, "_uc_resolved", None) or {}
+        span_x = min(int(style.get("col_span") or 1), cols)
+        span_y = max(1, int(style.get("row_span") or 1))
+        while True:
+            if column + span_x > cols:
+                row += 1
+                column = 0
+                continue
+            cells = {(row + down, column + across)
+                     for down in range(span_y) for across in range(span_x)}
+            if cells & occupied:
+                column += 1
+                continue
+            break
+        occupied |= cells
+        try:
+            child.grid(row=row, column=column, rowspan=span_y, columnspan=span_x,
+                       sticky="nsew")
+        except tk.TclError:
+            continue
+        child._uc_grid_placed = True
+        _bind_grid_destroy(child)
+        column += span_x
+
+
+def _stop_grid(container, config):
+    """Undo the grid: the children it placed go back to plain geometry."""
+    for child in container.winfo_children():
+        if not getattr(child, "_uc_grid_placed", False):
+            continue
+        child._uc_grid_placed = False
+        try:
+            if child.winfo_manager() == "grid":
+                child.grid_forget()
+        except tk.TclError:
+            pass
+    _grid_columns(container, {"cols": 0})
+    container._tkwind_grid = None
+
+
+def _bind_grid_destroy(widget):
+    if getattr(widget, "_uc_grid_destroy_bound", False):
+        return
+    widget._uc_grid_destroy_bound = True
+    widget.bind("<Destroy>", lambda event: _on_grid_child_destroy(widget, event),
+                add="+")
+
+
+def _on_grid_child_destroy(widget, event):
+    if event.widget is not widget:
+        return
+    parent = getattr(widget, "master", None)
+    if parent is None or not getattr(parent, "_tkwind_grid", None):
+        return
+    # the widget is still in the container while its <Destroy> runs, so the grid is
+    # filled again once it has actually gone
+    widget._uc_grid_placed = False
+    try:
+        parent.after_idle(lambda: _relayout_grid(parent))
+    except tk.TclError:
+        pass
+
+
+def _relayout_grid(container):
+    config = getattr(container, "_tkwind_grid", None)
+    if not config:
+        return
+    try:
+        if container.winfo_exists():
+            _grid_place(container, config)
+    except tk.TclError:
+        pass
+
+
 # One record per styled widget, weak so a destroyed widget leaves nothing behind
 _STYLED = weakref.WeakKeyDictionary()
 
@@ -2173,6 +2346,7 @@ def _apply_style(widget, style, reset=False):
     if style.get("truncate"):
         _bind_truncate(widget)
     _apply_flex(widget, style)
+    _apply_grid(widget, style)
     _apply_spacing(widget, style)
     _apply_round(widget, style)
     if _states_on(widget):
@@ -3872,9 +4046,10 @@ def demo():
 
     # Flex layout
     body = _demo_section(
-        board, "Flex layout",
-        "flex makes a container lay its children out. flex-row and flex-col pick the "
-        "direction, gap-* is the space between them.", 3, 0)
+        board, "Flex and grid layout",
+        "flex makes a container lay its children out, flex-row and flex-col pick the "
+        "direction. grid splits the container into equal columns, and col-span-* takes "
+        "more than one.", 3, 0)
     _demo_says(body, "flex flex-row gap-2 justify-between").pack(fill="x")
     row = tk.Frame(body)
     apply(row, "flex flex-row gap-2 justify-between p-2 bg-slate-50")
@@ -3882,13 +4057,15 @@ def demo():
     for name in ("one", "two", "three"):
         child = tk.Label(row, text=name)
         apply(child, "bg-slate-200 px-2 py-1 describe")
-    _demo_says(body, "flex flex-col items-start gap-1").pack(fill="x")
-    column = tk.Frame(body)
-    apply(column, "flex flex-col items-start gap-1 p-2 bg-slate-50")
-    column.pack(fill="x")
-    for name in ("stacked one", "stacked two"):
-        child = tk.Label(column, text=name)
+    _demo_says(body, "grid grid-cols-3 gap-2").pack(fill="x")
+    grid_box = tk.Frame(body)
+    apply(grid_box, "grid grid-cols-3 gap-2 p-2 bg-slate-50")
+    grid_box.pack(fill="x")
+    for name in ("one", "two", "three"):
+        child = tk.Label(grid_box, text=name)
         apply(child, "bg-slate-200 px-2 py-1 describe")
+    wide = tk.Label(grid_box, text="col-span-2")
+    apply(wide, "bg-slate-300 px-2 py-1 col-span-2 describe")
 
     # Describe
     body = _demo_section(

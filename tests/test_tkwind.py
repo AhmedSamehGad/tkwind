@@ -2440,6 +2440,139 @@ class RegressionTests(unittest.TestCase):
             demo.destroy()
 
 
+class GridLayoutTests(unittest.TestCase):
+    """grid, grid-cols-*, col-span-*, row-span-* and gap inside a grid."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def cells(self, box):
+        """(row, column, columnspan, rowspan) for each child the library placed."""
+        found = []
+        for child in box.winfo_children():
+            if uc._is_overlay(child) or child.winfo_manager() != "grid":
+                continue
+            info = child.grid_info()
+            found.append((info["row"], info["column"],
+                          info["columnspan"], info["rowspan"]))
+        return found
+
+    def box(self, classes, count=6):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, classes)
+        frame.pack(fill="both", expand=True)
+        children = []
+        for index in range(count):
+            label = tk.Label(frame, text=str(index))
+            uc.apply(label, "bg-white p-1")
+            children.append(label)
+        ROOT.update()
+        return frame, children
+
+    def test_the_classes_parse_to_their_counts(self):
+        self.assertEqual(uc.parse("grid"), {"grid": True})
+        self.assertEqual(uc.parse("grid-cols-3"), {"grid": True, "grid_cols": 3})
+        self.assertEqual(uc.parse("col-span-2"), {"col_span": 2})
+        self.assertEqual(uc.parse("row-span-4"), {"row_span": 4})
+
+    def test_the_counts_are_checked(self):
+        for classes in ("grid-cols-0", "grid-cols-13", "col-span-0", "col-span-13",
+                        "row-span-0", "row-span-13"):
+            with self.assertRaises(uc.UnknownUtility):
+                uc.parse(classes)
+
+    def test_grid_alone_is_one_column(self):
+        frame, _ = self.box("grid", count=3)
+        self.assertEqual(self.cells(frame), [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)])
+
+    def test_grid_cols_fills_a_row_before_the_next(self):
+        frame, _ = self.box("grid grid-cols-3", count=4)
+        self.assertEqual(self.cells(frame),
+                         [(0, 0, 1, 1), (0, 1, 1, 1), (0, 2, 1, 1), (1, 0, 1, 1)])
+
+    def test_a_col_span_takes_two_columns(self):
+        frame, children = self.box("grid grid-cols-3", count=3)
+        uc.apply(children[1], "col-span-2")
+        ROOT.update()
+        self.assertEqual(self.cells(frame),
+                         [(0, 0, 1, 1), (0, 1, 2, 1), (1, 0, 1, 1)])
+
+    def test_a_row_span_takes_two_rows(self):
+        frame, children = self.box("grid grid-cols-2", count=4)
+        uc.apply(children[0], "row-span-2")
+        ROOT.update()
+        self.assertEqual(self.cells(frame),
+                         [(0, 0, 1, 2), (0, 1, 1, 1), (1, 1, 1, 1), (2, 0, 1, 1)])
+
+    def test_a_span_is_held_inside_the_column_count(self):
+        frame, children = self.box("grid grid-cols-2", count=2)
+        uc.apply(children[0], "col-span-5")
+        ROOT.update()
+        self.assertEqual(self.cells(frame)[0], (0, 0, 2, 1))
+
+    def test_gap_lands_between_cells_and_not_around_the_outside(self):
+        frame, children = self.box("grid grid-cols-2 gap-2", count=4)
+        first, second, third, fourth = [child.grid_info() for child in children]
+        self.assertEqual((first["padx"], first["pady"]), (0, 0))
+        self.assertEqual((second["padx"], second["pady"]), ((8, 0), 0))
+        self.assertEqual((third["padx"], third["pady"]), (0, (8, 0)))
+        self.assertEqual((fourth["padx"], fourth["pady"]), ((8, 0), (8, 0)))
+
+    def test_gap_x_and_gap_y_pick_one_axis(self):
+        frame, children = self.box("grid grid-cols-2 gap-x-3 gap-y-1", count=4)
+        self.assertEqual(children[1].grid_info()["padx"], (12, 0))
+        self.assertEqual(children[1].grid_info()["pady"], 0)
+        self.assertEqual(children[2].grid_info()["pady"], (4, 0))
+
+    def test_a_margin_adds_to_the_gap(self):
+        frame, children = self.box("grid grid-cols-2 gap-2", count=2)
+        uc.apply(children[1], "ml-1")
+        ROOT.update()
+        self.assertEqual(children[1].grid_info()["padx"], (12, 0))
+
+    def test_dropping_the_class_hands_the_children_back(self):
+        frame, children = self.box("grid grid-cols-2", count=2)
+        uc.apply(frame, "")
+        ROOT.update()
+        self.assertEqual([child.winfo_manager() for child in children], ["", ""])
+        self.assertEqual(self.cells(frame), [])
+
+    def test_destroying_a_child_fills_its_cell_again(self):
+        frame, children = self.box("grid grid-cols-2", count=3)
+        children[0].destroy()
+        ROOT.update()
+        self.assertEqual(self.cells(frame), [(0, 0, 1, 1), (0, 1, 1, 1)])
+
+    def test_a_breakpoint_changes_the_column_count(self):
+        frame, _ = self.box("grid grid-cols-1 md:grid-cols-3", count=3)
+        self.assertEqual(self.cells(frame), [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)])
+        ROOT._uc_width = 800
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertEqual(self.cells(frame), [(0, 0, 1, 1), (0, 1, 1, 1), (0, 2, 1, 1)])
+        ROOT._uc_width = 500
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertEqual(self.cells(frame), [(0, 0, 1, 1), (1, 0, 1, 1), (2, 0, 1, 1)])
+
+    def test_a_child_the_application_placed_keeps_its_place(self):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, "grid grid-cols-2")
+        frame.pack()
+        manual = tk.Label(frame, text="manual")
+        manual.grid(row=5, column=1)
+        label = tk.Label(frame, text="styled")
+        uc.apply(label, "bg-white")
+        ROOT.update()
+        info = manual.grid_info()
+        self.assertEqual((info["row"], info["column"]), (5, 1))
+
+    def test_the_columns_share_the_width(self):
+        frame, _ = self.box("grid grid-cols-3", count=3)
+        weights = [frame.grid_columnconfigure(index)["weight"] for index in range(4)]
+        self.assertEqual(weights, [1, 1, 1, 0])
+
+
 class DemoWindowTests(unittest.TestCase):
     """The demo window: one command, every family, labelled for a screen reader."""
 
@@ -2466,7 +2599,8 @@ class DemoWindowTests(unittest.TestCase):
     def test_every_family_has_its_section(self):
         texts = self.texts()
         for title in ("Colours", "Fonts", "Spacing", "Borders and corners",
-                      "Hover and focus", "Breakpoints", "Flex layout", "Describe"):
+                      "Hover and focus", "Breakpoints", "Flex and grid layout",
+                      "Describe"):
             self.assertIn(title, texts)
 
     def test_each_example_shows_the_class_string_that_styled_it(self):
@@ -2474,7 +2608,7 @@ class DemoWindowTests(unittest.TestCase):
         for classes in ("bg-slate-900 fg-white", "text-2xl", "p-4", "mx-auto",
                         "rounded-full border border-slate-400", "hover-bg-blue-700",
                         "focus-bg-amber-200", "md:text-xl lg:text-2xl 2xl:text-4xl",
-                        "describe"):
+                        "grid grid-cols-3 gap-2", "col-span-2", "describe"):
             self.assertIn(classes, texts)
 
     def test_the_examples_carry_the_describe_marker(self):

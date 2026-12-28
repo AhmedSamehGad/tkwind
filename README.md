@@ -291,6 +291,40 @@ as many per line as fit, and a new line starts when the next one would overflow.
 only, `justify-*` does not apply under wrap, and the container sets its own height from the
 lines it drew.
 
+## Grid layout
+
+Tk already has a grid geometry manager, so tkwind does not build one: `grid` marks a
+container and its children are placed in it, in creation order, the way CSS auto-placement
+fills a grid.
+
+```python
+form = tk.Frame(root)
+uc.apply(form, "grid grid-cols-3 gap-3 p-4 bg-white")
+
+for name in ("Name", "Email", "Phone"):
+    label = tk.Label(form, text=name)
+    uc.apply(label, "bg-white text-sm")
+
+note = tk.Label(form, text="Everything above is optional")
+uc.apply(note, "bg-white col-span-3")
+```
+
+- `grid` on its own is one column. `grid-cols-1` to `grid-cols-12` set equal-width columns,
+  and the columns share the container's width as it is resized.
+- Children fill the grid row by row. `col-span-*` takes more than one column and `row-span-*`
+  more than one row, and a child that does not fit in what is left of a row starts the next
+  one. A span wider than the grid is held to the grid's width.
+- `gap-*` is the space between the columns and between the rows, and `gap-x-*` and `gap-y-*`
+  pick one axis. The gap lands between the cells and adds nothing around the outside, and a
+  child's own `m-*` adds to it.
+- A cell stretches to fill its share: a widget the grid places is given `sticky="nsew"`, which
+  is what CSS does with an item that has no size of its own.
+- A child is placed when it or the container is styled, so style every child you want in the
+  grid. A child the application places with its own `grid()` call keeps its place, and the
+  cells it covers stay out of the auto-placement.
+- Taking `grid` off the container hands the children back to plain geometry, so
+  `md:grid-cols-2` can reshape a form as the window grows.
+
 ## Arbitrary values
 
 Bracket syntax escapes the scale, as it does in Tailwind:
@@ -459,7 +493,7 @@ Each widget's own text is the class string that styled it, so a screen reader sa
 produced what, and every example carries the `describe` marker: the window reads itself out
 when it opens, Ctrl+Shift+D reads it again, and Ctrl+Shift+J and Ctrl+Shift+K walk it. The
 sections are colours, fonts, spacing, borders and corners, hover and focus, breakpoints, flex
-layout, and the marker itself.
+and grid layout, and the marker itself.
 
 `uc.demo()` builds the same window and returns it, if you would rather open it from your own
 code.
@@ -469,8 +503,8 @@ code.
 These utilities are rejected with `UnknownUtility` instead of being quietly accepted, because
 Tk has no way to express them:
 
-- `grid`, `grid-cols-*`, `col-span-*`, `absolute`, `relative`, `inset-*`, `z-*` - the only
-  positioning Tk has is `place()`, and stacking is widget order.
+- `absolute`, `relative`, `inset-*`, `z-*` - the only positioning Tk has is `place()`, and
+  stacking is widget order.
 - `flex-1`, `grow`, `shrink`, `basis-*` - Tk sizes a widget by what it asks for, so there is
   no free space to divide. `w-full` and `h-full` are the real alternatives.
 - `min-w-*`, `max-w-*`, `min-h-*`, `max-h-*`, `w-screen`, `h-screen` - a geometry manager
