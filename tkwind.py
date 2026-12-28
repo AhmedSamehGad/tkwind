@@ -2488,6 +2488,7 @@ def apply(widget, classes="", **overrides):
         _mark(widget)
     else:
         _MARKED.discard(widget)
+    _bind_keys(widget)
     return resolved
 
 
@@ -3043,6 +3044,10 @@ _DESCRIBE_PENDING = {}
 # Windows with the marker bound to them, so stop_describe() can let them go
 _DESCRIBE_ROOTS = weakref.WeakSet()
 
+# Windows that hold a marked widget, so the whole-window keys know where they apply.
+# The audit and fix keys do not need this: they answer on every window tkwind styles.
+_ARMED_ROOTS = weakref.WeakSet()
+
 # One switch for the whole process: stop_describe() turns it off for good
 _DESCRIBE_ON = True
 
@@ -3063,6 +3068,7 @@ def _arm_describe(widget):
     """Arrange for this widget's window to be read out when it opens."""
     root = widget.winfo_toplevel()
     _DESCRIBE_ROOTS.add(root)
+    _ARMED_ROOTS.add(root)
     _bind_describe_keys(root)
     if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
         return
@@ -3363,6 +3369,25 @@ def _focus_window():
     return focused.winfo_toplevel() if focused is not None else root
 
 
+def _bind_keys(widget):
+    """Put the one keypress handler on a window, whether or not it is marked.
+
+    The marker stays opt-in for the opening read-out, which is intrusive: a window
+    that was never meant to speak should not start talking when it opens. The audit
+    and fix keys only say anything when a key is pressed, so they belong on every
+    window tkwind styles, and an application that never writes the marker still
+    gets them.
+    """
+    if not _DESCRIBE_ON:
+        return
+    try:
+        root = widget.winfo_toplevel()
+    except tk.TclError:
+        return
+    _DESCRIBE_ROOTS.add(root)
+    _bind_describe_keys(root)
+
+
 def _bind_describe_keys(root):
     """Put one keypress handler on a window, for the window key and the walk."""
     if getattr(root, "_uc_describe_key_id", None):
@@ -3407,11 +3432,19 @@ def _on_describe_key(root, event):
 
 
 def _run_key(root, action, event):
-    """Run one describe action, once for each keypress that asks for it."""
+    """Run one key action, once for each keypress that asks for it.
+
+    The audit and the fix answer on every window tkwind styles. Reading the window
+    out and walking it are the marker's job: on a window with nothing marked they do
+    nothing at all, because walking a window that was never meant to speak is not
+    what the marker promised.
+    """
     serial = getattr(event, "serial", None)
     if serial is not None and _KEYS_LAST.get(root) == serial:
         return
     _KEYS_LAST[root] = serial
+    if action not in ("audit", "fix") and root not in _ARMED_ROOTS:
+        return
     if action == "window":
         _read_window(root)
     elif action == "audit":
@@ -3692,6 +3725,7 @@ def stop_describe():
         _DESCRIBE_PENDING.pop(root, None)
     for root in list(_DESCRIBE_ROOTS):
         _DESCRIBE_ROOTS.discard(root)
+        _ARMED_ROOTS.discard(root)
         _DESCRIBE_PRINTED.discard(root)
         _unbind_describe(root)
         _unbind_describe_keys(root)
@@ -3827,12 +3861,13 @@ def audit(window=None, out=True):
     A window is the usual argument; a widget works too, and then it is checked
     along with everything inside it.
 
-    In a window that carries the describe marker, Ctrl+Shift+A says the same
-    audit out loud: how many problems were found, each finding in its three
-    lines, and the class to paste for the last one. Ctrl+Shift+F puts every class
-    it suggested on the widget it belongs to, audits the window again, and says
-    in one line what was fixed. The printout is unchanged either way, and with no
-    voice the terminal is all there is.
+    In any window tkwind styles, marked or not, Ctrl+Shift+A says the same audit
+    out loud: how many problems were found, each finding in its three lines, and
+    the class to paste for the last one. Ctrl+Shift+F puts every class it
+    suggested on the widget it belongs to, audits the window again, writes a
+    corrected copy of the source beside the original, and says what it did. The
+    printout is unchanged either way, and with no voice the terminal is all there
+    is.
 
     Nothing here writes to a file: the location is reported so that the class can
     be pasted into the source by hand, which is the only way a running library
@@ -4340,8 +4375,7 @@ def _speak_audit(root):
     voice to it rather than replacing it. With no voice there is nothing to add,
     and the terminal already has the findings.
     """
-    window = _focus_window() or root
-    findings = audit(window)
+    findings = audit(root)
     _say_lines(_audit_spoken(findings))
 
 
@@ -4357,7 +4391,7 @@ def _fix_audit(root):
     it was built from variables or spread over two calls, is left exactly as it was
     and counted as not placed.
     """
-    window = _focus_window() or root
+    window = root
     applied = []
     for finding in audit(window, out=False):
         try:

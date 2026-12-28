@@ -3357,5 +3357,135 @@ def build(parent):
         self.assertIn("app.audit-fixed.py", printed[-1])
 
 
+class KeysWithoutAMarkerTests(unittest.TestCase):
+    """Audit and fix answer on any window tkwind styles; the reading stays opt-in."""
+
+    AUDIT_KEY = "<Control-Shift-KeyPress-a>"
+    FIX_KEY = "<Control-Shift-KeyPress-f>"
+    WINDOW_KEY = "<Control-Shift-KeyPress-d>"
+    NEXT_KEY = "<Control-Shift-KeyPress-j>"
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh(bg="bg-white")
+        # not one describe marker in this window
+        self.label = tk.Label(self.page, text="Use the email", anchor="w")
+        uc.apply(self.label, "bg-white fg-slate-400 text-sm")
+        self.label.pack(fill="x")
+        self.entry = tk.Entry(self.page)
+        uc.apply(self.entry, "bg-white fg-slate-900")
+        self.entry.pack(fill="x")
+        ROOT.update()
+        self.opened = list(self.voice.said)
+        self.voice.said = []
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def press(self, sequence=None, keysym=None, state=None):
+        ROOT.focus_force()
+        ROOT.update()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            if keysym is None:
+                ROOT.event_generate(sequence)
+            else:
+                ROOT.event_generate("<KeyPress>", keysym=keysym, state=state)
+            ROOT.update()
+        self.printed = buffer.getvalue()
+
+    def test_the_keys_are_bound_with_no_marker_in_the_window(self):
+        self.assertEqual(len(uc._MARKED), 0)
+        self.assertTrue(ROOT.bind("<KeyPress>"))
+        self.assertNotIn(ROOT, uc._ARMED_ROOTS)
+
+    def test_the_window_stays_silent_when_it_opens(self):
+        self.assertEqual(self.opened, [])
+
+    def test_ctrl_shift_a_says_the_audit(self):
+        self.press(self.AUDIT_KEY)
+        said = self.voice.said
+        self.assertEqual(len(said), 5)
+        self.assertTrue(said[0].startswith("1 problem found"))
+        self.assertIn("its text is slate-400 on white", said[1])
+        self.assertEqual(said[4], "The last class to paste is fg-slate-500.")
+
+    def test_ctrl_shift_f_fixes_the_window(self):
+        called = []
+        original = uc._write_fixed_copies
+        uc._write_fixed_copies = lambda applied: (
+            called.append(len(applied))
+            or "A corrected copy is in app.audit-fixed.py, 1 line rewritten.")
+        try:
+            self.press(self.FIX_KEY)
+        finally:
+            uc._write_fixed_copies = original
+        self.assertEqual(called, [1])
+        self.assertEqual(uc.audit(ROOT, out=False), [])
+        self.assertEqual(self.voice.said[0], "1 problem fixed: fg-slate-500.")
+        self.assertIn("A corrected copy is in", self.voice.said[1])
+
+    def test_ctrl_shift_d_does_nothing_without_a_marker(self):
+        self.press(self.WINDOW_KEY)
+        self.assertEqual(self.voice.said, [])
+
+    def test_the_walk_does_nothing_without_a_marker(self):
+        self.press(self.NEXT_KEY)
+        self.assertEqual(self.voice.said, [])
+        self.assertNotIn(ROOT, uc._WALK)
+
+    def test_typing_a_letter_still_reaches_the_widget(self):
+        self.entry.focus_force()
+        ROOT.update()
+        self.entry.event_generate("<KeyPress>", keysym="d", state=0)
+        ROOT.update()
+        # the key reached the widget and typed its letter, and nothing was read out
+        self.assertEqual(self.entry.get(), "d")
+        self.assertEqual(self.voice.said, [])
+
+    def test_a_toplevel_gets_its_own_handler(self):
+        window = tk.Toplevel(ROOT)
+        try:
+            label = tk.Label(window, text="Hint")
+            uc.apply(label, "bg-white fg-slate-400")
+            label.pack()
+            window.update()
+            self.assertTrue(window.bind("<KeyPress>"))
+            self.assertTrue(ROOT.bind("<KeyPress>"))
+            self.assertNotEqual(window.bind("<KeyPress>"), ROOT.bind("<KeyPress>"))
+        finally:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+            ROOT.update()
+
+    def test_stop_describe_lets_the_keys_go(self):
+        uc.stop_describe()
+        self.assertEqual(ROOT.bind("<KeyPress>"), "")
+        # and nothing puts them back while it stays off
+        plain = tk.Label(self.page, text="after")
+        uc.apply(plain, "bg-white")
+        plain.pack()
+        ROOT.update()
+        self.assertEqual(ROOT.bind("<KeyPress>"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

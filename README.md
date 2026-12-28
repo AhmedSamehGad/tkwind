@@ -401,10 +401,9 @@ voice can be reached.
 
 ### The whole window, and the walk through it
 
-Five keys work on any window that has a marked widget in it:
+Two of the keys work on any window tkwind styles, marked or not, because they only speak when
+they are pressed:
 
-- **Ctrl+Shift+D** reads the whole window again, in the same two phases as the opening: the shape
-  of the window first, then every widget in full, and the walk starts again from the top.
 - **Ctrl+Shift+A** audits the window: it says how many problems were found, then each finding in
   its three lines, then the class string to paste for the last one. The terminal still prints the
   whole audit, with the same findings and the count at the end; the key adds the voice to it, and
@@ -413,6 +412,12 @@ Five keys work on any window that has a marked widget in it:
   audits the window again, writes a corrected copy of the source beside the original, and says in
   two lines what was fixed and where the copy went. It never asks a question and never touches the
   original file.
+
+The other three need the marker, and do nothing on a window without one: reading a window that was
+never meant to speak is not what the marker promised.
+
+- **Ctrl+Shift+D** reads the whole window again, in the same two phases as the opening: the shape
+  of the window first, then every widget in full, and the walk starts again from the top.
 - **Ctrl+Shift+J** and **Ctrl+Shift+K** walk the window one widget at a time, forwards and back,
   reading each one as it lands on it. J and K sit next to each other on the home row and J carries
   the physical bump, so they are found without looking and without leaving the keyboard. The walk
@@ -540,10 +545,10 @@ Nothing here needs a screen reader to be installed: it measures the colours and 
 painted. The last line of a run counts what was found, and a window with nothing wrong says
 `No problems found.`
 
-In a window that carries the describe marker, **Ctrl+Shift+A** says the same audit out loud: the
-count first, then each finding in its three lines, then the class to paste for the last one, and a
-window with nothing wrong says `No problems found.` The printout happens either way; the key adds
-the voice.
+**Ctrl+Shift+A** says the same audit out loud, on any window tkwind styles: the count first, then
+each finding in its three lines, then the class to paste for the last one, and a window with
+nothing wrong says `No problems found.` The printout happens either way; the key adds the voice. It
+does not need the marker, because it only speaks when it is pressed.
 
 **Ctrl+Shift+F** then puts every class the audit suggested on the widget it belongs to, audits the
 window again, and writes a corrected copy of the source beside the original, named
