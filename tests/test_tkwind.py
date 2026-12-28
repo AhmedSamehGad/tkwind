@@ -7,11 +7,15 @@ On a headless machine run them under a virtual display:
     xvfb-run -a python -m unittest discover -s tests -v
 """
 
+import contextlib
+import io
 import os
 import re
 import sys
+import time
 import unittest
 import warnings
+import weakref
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,6 +39,10 @@ def tearDownModule():
         ROOT.destroy()
     except tk.TclError:
         pass
+
+
+# The real settling time, so a test that sets it to nothing can put it back
+OPENING_DELAY = uc.OPENING_DELAY_MS
 
 
 def fresh(bg="bg-slate-100", size=(400, 200)):
@@ -1346,6 +1354,1044 @@ class TruncateTests(unittest.TestCase):
         uc.apply(label, "truncate")
         label.destroy()
         ROOT.update()
+
+
+class FocusStateTests(unittest.TestCase):
+    """focus-* is a state like hover: the widget changes while it holds the keyboard."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def test_focus_changes_the_background_and_gives_it_back(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-blue-600 fg-white focus-bg-blue-800")
+        button.pack(pady=10)
+        ROOT.update()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+        on, off = button._uc_focus
+        on()
+        self.assertEqual(button.cget("bg"), "#1e40af")
+        off()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+
+    def test_focus_and_hover_stack(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white hover-bg-slate-100 focus-bg-blue-600 focus-fg-white")
+        button.pack()
+        ROOT.update()
+        enter, leave = button._uc_hover
+        on, off = button._uc_focus
+        on()
+        enter()
+        # the hover colour sits on top of the focus colour while both are on
+        self.assertEqual(button.cget("bg"), "#f1f5f9")
+        leave()
+        self.assertEqual(button.cget("bg"), "#2563eb")
+        off()
+        self.assertEqual(button.cget("bg"), "#ffffff")
+
+    def test_a_ttk_button_gets_a_style_of_its_own_for_focus(self):
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white focus-bg-blue-800")
+        button.pack()
+        ROOT.update()
+        base = button.cget("style")
+        on, off = button._uc_focus
+        on()
+        focused = button.cget("style")
+        self.assertNotEqual(base, focused)
+        self.assertEqual(ttk.Style(button).lookup(focused, "background"), "#1e40af")
+        off()
+        self.assertEqual(button.cget("style"), base)
+
+    def test_a_parent_does_not_take_focus_from_its_child(self):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, "bg-white focus-bg-slate-300 p-2")
+        frame.pack()
+        entry = tk.Entry(frame)
+        entry.pack()
+        ROOT.update()
+        # Tk sends FocusIn to the parents too, so the widget that holds the
+        # keyboard is the one to ask, and the frame must stay as it is
+        uc._focus_enter(frame)
+        self.assertEqual(frame.cget("bg"), "#ffffff")
+        uc._set_state(frame, "focus", True)
+        self.assertEqual(frame.cget("bg"), "#cbd5e1")
+
+    def test_focus_arrives_from_the_keyboard_itself(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white focus-bg-slate-900")
+        button.pack()
+        ROOT.update()
+        ROOT.focus_force()
+        ROOT.update()
+        button.focus_set()
+        ROOT.update()
+        if button.focus_get() is not button:  # a window manager that gives no focus
+            self.skipTest("no keyboard focus to give in this environment")
+        self.assertEqual(button.cget("bg"), "#0f172a")
+
+    def test_dropping_the_class_drops_the_binding(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white focus-bg-slate-200")
+        self.assertIsNotNone(label._uc_focus)
+        uc.apply(label, "")
+        self.assertIsNone(label._uc_focus)
+
+
+class DescribeTests(unittest.TestCase):
+    """describe() says what a widget looks like in words a person can listen to."""
+
+    def setUp(self):
+        self.page = fresh()
+
+    def tearDown(self):
+        ROOT._uc_width = None
+
+    def test_a_colour_is_named_and_then_described(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-slate-500 fg-white")
+        ROOT.update()
+        text = uc.describe(label)
+        self.assertIn("Background slate-500, a mid grey-blue.", text)
+        self.assertIn("Text white.", text)
+
+    def test_padding_says_which_sides(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "p-4")
+        ROOT.update()
+        self.assertIn("16 pixels of padding on all sides.", uc.describe(label))
+        uc.apply(label, "px-2")
+        ROOT.update()
+        self.assertIn("Padding of 8 pixels on the left and right and 16 pixels above "
+                      "and below.", uc.describe(label))
+
+    def test_size_and_weight_and_corners(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "text-xl font-bold rounded-lg")
+        ROOT.update()
+        text = uc.describe(label)
+        self.assertIn("Text at 20 pixels, bold.", text)
+        self.assertIn("Rounded corners, 8 pixel radius.", text)
+
+    def test_a_border_names_its_colour(self):
+        frame = tk.Frame(self.page)
+        uc.apply(frame, "bg-white border border-slate-200")
+        frame.pack()
+        ROOT.update()
+        self.assertIn("A 1 pixel border in slate-200, a light grey-blue.",
+                      uc.describe(frame))
+
+    def test_a_colour_outside_the_theme_is_described_in_words(self):
+        text = uc.describe_classes("bg-[#1da1f2]")
+        self.assertIn("#1da1f2", text)
+        self.assertIn("blue", text)
+
+    def test_every_state_says_what_changes(self):
+        button = tk.Button(self.page, text="Press")
+        uc.apply(button, "bg-white hover-bg-slate-100 focus-bg-blue-600 focus-fg-white")
+        button.pack()
+        ROOT.update()
+        text = uc.describe(button)
+        self.assertIn("When the pointer is over it, the background becomes slate-100, "
+                      "a very light grey-blue.", text)
+        self.assertIn("When it has keyboard focus, the background becomes blue-600, "
+                      "a deep blue and the text colour becomes white.", text)
+
+    def test_a_state_only_ttk_can_show_says_so(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white disabled-bg-slate-300")
+        ROOT.update()
+        self.assertIn("Only ttk widgets show that one.", uc.describe(label))
+
+    def test_the_widget_says_what_it_is_and_what_it_reads(self):
+        button = ttk.Button(self.page, text="Save changes")
+        uc.apply(button, "bg-blue-600 fg-white")
+        button.pack()
+        ROOT.update()
+        self.assertTrue(uc.describe(button).startswith(
+            'A ttk button reading "Save changes".'))
+
+    def test_a_container_says_how_its_children_sit(self):
+        row = tk.Frame(self.page)
+        uc.apply(row, "flex flex-row justify-center gap-2 bg-white")
+        row.pack()
+        ROOT.update()
+        self.assertIn("Its children sit in a row, centred, with 8 pixels between them.",
+                      uc.describe(row))
+
+    def test_lines_gives_one_sentence_per_line(self):
+        lines = uc.describe_classes("bg-slate-900 fg-white p-2", lines=True)
+        self.assertIsInstance(lines, list)
+        self.assertEqual(lines[0], "Background slate-900, a very dark grey-blue.")
+        self.assertIn("Text white.", lines)
+
+    def test_margins_say_which_sides(self):
+        self.assertEqual(uc.describe_classes("m-4"),
+                         "A margin of 16 pixels on all sides.")
+        self.assertIn("An automatic margin on the left and right centres it",
+                      uc.describe_classes("mx-auto"))
+
+    def test_a_transparent_background_says_what_that_means(self):
+        self.assertIn("whatever is behind it shows through",
+                      uc.describe_classes("bg-transparent"))
+
+    def test_a_widget_with_no_classes_says_so(self):
+        label = tk.Label(self.page, text="hi")
+        self.assertIn("It has no tkwind classes on it.", uc.describe(label))
+
+    def test_a_theme_colour_is_never_read_out_as_a_hex_code(self):
+        self.assertNotIn("#", uc.describe_classes("bg-blue-600 fg-white"))
+
+    def test_the_description_follows_the_window_width(self):
+        label = tk.Label(self.page, text="hi")
+        ROOT._uc_width = 800
+        uc.apply(label, "bg-white md:bg-slate-900")
+        ROOT.update()
+        self.assertIn("Background slate-900", uc.describe(label))
+        ROOT._uc_width = 700
+        uc._refresh(ROOT)
+        ROOT.update()
+        self.assertIn("Background white", uc.describe(label))
+
+
+class DescribeMarkerTests(unittest.TestCase):
+    """The word describe in a class string: the widget prints itself on open."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        # the window is given real time to settle in the running application;
+        # here the wait is taken out so one update() is enough
+        uc.OPENING_DELAY_MS = 0
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+
+    def printed(self):
+        """Whatever the library wrote to stdout while the window settled."""
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ROOT.update()
+        return buffer.getvalue()
+
+    def test_the_word_is_a_marker_and_not_a_utility(self):
+        self.assertEqual(uc.parse("describe"), {"describe": True})
+        label = tk.Label(self.page, text="hi")
+        style = uc.apply(label, "bg-white describe")
+        self.assertTrue(style["describe"])
+        self.assertEqual(label.cget("bg"), "#ffffff")
+
+    def test_a_marked_widget_prints_when_the_window_opens(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-slate-900 fg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertTrue(text.startswith("The window"), text)
+        self.assertIn('A label reading "Monthly report".', text)
+        self.assertIn("Background slate-900, a very dark grey-blue.", text)
+
+    def test_nothing_prints_without_the_marker(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white fg-slate-900")
+        label.pack()
+        self.assertEqual(self.printed(), "")
+
+    def test_every_marked_widget_prints_in_screen_order(self):
+        card = tk.Frame(self.page)
+        uc.apply(card, "bg-white p-2")
+        card.pack()
+        label = tk.Label(card, text="Inside the card")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white describe")
+        button.pack()
+        text = self.printed()
+        self.assertIn('A label reading "Inside the card".', text)
+        self.assertIn('A ttk button reading "Save".', text)
+        self.assertLess(text.index("Inside the card"), text.index("Save"))
+
+    def test_a_marked_widget_keeps_its_look(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-blue-600 fg-white p-4 describe")
+        label.pack()
+        self.printed()
+        self.assertEqual(label.cget("bg"), "#2563eb")
+        self.assertEqual(label.cget("fg"), "#ffffff")
+        self.assertEqual(uc._pixels(label, "padx"), 16)
+
+    def test_the_marker_survives_a_second_apply(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        uc.apply(label, "fg-slate-900")
+        self.assertIn("describe", label._uc_record["classes"])
+        self.assertIn('A label reading "hi".', self.printed())
+
+    def test_stop_describe_takes_the_marker_off(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        uc.stop_describe()
+        self.assertNotIn("describe", label._uc_record["classes"])
+        self.assertNotIn("describe", label._uc_record["style"])
+        self.assertEqual(self.printed(), "")
+
+    def test_stop_describe_before_the_window_opens_prints_nothing(self):
+        label = tk.Label(self.page, text="hi")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        uc.stop_describe()
+        self.assertEqual(self.printed(), "")
+
+    def test_undescribe_is_the_same_switch(self):
+        self.assertIs(uc.undescribe, uc.stop_describe)
+
+    def test_a_marked_ttk_widget_prints(self):
+        button = ttk.Button(self.page, text="Save changes")
+        uc.apply(button, "bg-blue-600 fg-white describe")
+        button.pack()
+        text = self.printed()
+        self.assertIn('A ttk button reading "Save changes".', text)
+
+
+class FakeVoice:
+    """Stands in for NVDA's controller client: it records what it was told to say."""
+
+    def __init__(self, running=True):
+        self.said = []
+        self.cancels = 0
+        self.is_running = running
+
+    def running(self):
+        return self.is_running
+
+    def speak(self, text):
+        self.said.append(text)
+
+    def cancel(self):
+        self.cancels += 1
+
+
+class DescribeSpeechTests(unittest.TestCase):
+    """Speech: a description is spoken when there is a voice, printed when not."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def printed(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            ROOT.update()
+        return buffer.getvalue()
+
+    def focus(self, widget):
+        """Pretend the keyboard has arrived on a widget."""
+        previous = uc._has_focus
+        uc._has_focus = lambda candidate: candidate is widget
+        try:
+            uc._speak_on_focus(widget)
+        finally:
+            uc._has_focus = previous
+
+    def phases(self):
+        """The lines said, split at the bridge: the shape of the window, then detail."""
+        said = self.voice.said
+        if uc.DETAIL_BRIDGE not in said:
+            return said, []
+        at = said.index(uc.DETAIL_BRIDGE)
+        return said[:at], said[at + 1:]
+
+    def widgets(self):
+        return len(list(uc._widgets_in(ROOT)))
+
+    def test_a_voice_speaks_instead_of_printing(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-slate-900 fg-white describe")
+        label.pack()
+        self.assertEqual(self.printed(), "")
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertTrue(any('A label reading "Monthly report".' in line
+                            for line in self.voice.said))
+
+    def test_phase_one_is_the_shape_of_the_window(self):
+        for name in ("One", "Two"):
+            label = tk.Label(self.page, text=name)
+            uc.apply(label, "bg-white describe")
+            label.pack()
+        self.printed()
+        shape, detail = self.phases()
+        self.assertTrue(shape[0].startswith("The window"))
+        self.assertEqual(len(shape), 1 + self.widgets())   # the window and one line each
+        self.assertEqual(sum('reading "One"' in line for line in shape), 1)
+        self.assertEqual(sum('reading "Two"' in line for line in shape), 1)
+        # the shape is short: one line, no colours, no sizes, just what and where
+        for line in shape[1:]:
+            self.assertNotIn("Background", line)
+            self.assertNotIn("pixels", line)
+            self.assertTrue(line.endswith("."), line)
+
+    def test_phase_two_gives_every_widget_in_full(self):
+        for name in ("One", "Two"):
+            label = tk.Label(self.page, text=name)
+            uc.apply(label, "bg-white describe")
+            label.pack()
+        self.printed()
+        shape, detail = self.phases()
+        self.assertEqual(len(detail), self.widgets())
+        for line in detail:
+            self.assertIn("percent of the window's width", line)
+
+    def test_the_detail_is_the_same_text_the_walk_gives(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        shape, detail = self.phases()
+        from_phase_two = [line for line in detail if 'reading "Monthly report"' in line][0]
+        # walk to that widget and compare the words
+        state = uc._WALK[ROOT]
+        index = state["widgets"].index(label)
+        uc._walk(ROOT, 1)
+        for _ in range(index):
+            uc._walk(ROOT, 1)
+        self.assertEqual(self.voice.said[-1], from_phase_two)
+
+    def test_the_opening_happens_once_per_window(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        said = list(self.voice.said)
+        self.printed()
+        self.assertEqual(self.voice.said, said)
+
+    def test_focus_speaks_a_marked_widget_again(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        said = len(self.voice.said)
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()   # as if time had passed
+        self.focus(label)
+        self.assertEqual(len(self.voice.said), said + 1)
+        self.assertEqual(self.voice.cancels, 2)       # the opening run, then the old line
+
+    def test_focus_does_not_repeat_what_was_just_read(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        said = len(self.voice.said)
+        self.focus(label)
+        self.assertEqual(len(self.voice.said), said)
+
+    def test_focus_says_nothing_for_a_widget_without_the_marker(self):
+        label = tk.Label(self.page, text="Not marked")
+        uc.apply(label, "bg-white")
+        label.pack()
+        self.printed()
+        self.focus(label)
+        # with nothing marked there is no opening run at all, and no focus speech
+        self.assertEqual(self.voice.said, [])
+
+    def test_speech_off_prints_instead(self):
+        self.assertFalse(uc.describe_speech(False))
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertEqual(self.voice.said, [])
+        self.assertIn('A label reading "Monthly report".', text)
+
+    def test_speech_can_be_turned_back_on(self):
+        uc.describe_speech(False)
+        self.assertTrue(uc.describe_speech(True))
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        self.assertTrue(self.voice.said)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+
+    def test_the_switch_reports_whether_there_is_a_voice(self):
+        self.assertTrue(uc.describe_speech())
+        uc.describe_speech(False)
+        self.assertFalse(uc.describe_speech())
+
+    def test_stop_describe_stops_the_focus_speech(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        uc.stop_describe()
+        self.voice.said = []
+        self.assertIsNone(getattr(label, "_uc_describe_focus_id", None))
+        self.focus(label)
+        self.assertEqual(self.voice.said, [])
+
+    def test_stop_describe_cuts_a_run_that_is_still_being_spoken(self):
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        self.printed()
+        self.assertEqual(self.voice.cancels, 1)
+        uc.stop_describe()
+        self.assertEqual(self.voice.cancels, 2)
+
+    def test_only_marked_widgets_get_a_focus_binding(self):
+        marked = tk.Label(self.page, text="marked")
+        uc.apply(marked, "bg-white describe")
+        plain = tk.Label(self.page, text="plain")
+        uc.apply(plain, "bg-white")
+        self.assertIsNotNone(getattr(marked, "_uc_describe_focus_id", None))
+        self.assertIsNone(getattr(plain, "_uc_describe_focus_id", None))
+
+    def test_a_client_with_nvda_closed_prints_instead(self):
+        uc._SPEECH = FakeVoice(running=False)
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        text = self.printed()
+        self.assertEqual(uc._SPEECH.said, [])
+        self.assertIn('A label reading "Monthly report".', text)
+        self.assertFalse(uc.describe_speech())
+
+    def test_a_machine_without_nvda_has_no_voice(self):
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        if os.name == "nt":
+            self.skipTest("a Windows machine may well have NVDA installed")
+        self.assertIsNone(uc._nvda_client())
+        self.assertFalse(uc.describe_speech())
+
+
+class DescribeWindowTests(unittest.TestCase):
+    """describe_window: the window's own picture, then everything inside it."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc.OPENING_DELAY_MS = 0
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._DESCRIBE_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        ROOT.title("")
+
+    def build(self):
+        """A card holding a label, and a button under it."""
+        card = tk.Frame(self.page)
+        uc.apply(card, "bg-white p-2")
+        card.pack(fill="x")
+        label = tk.Label(card, text="Monthly report", anchor="w")
+        uc.apply(label, "bg-white fg-slate-900")
+        label.pack(fill="x")
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white")
+        button.pack(anchor="w")
+        ROOT.update()
+        return card, label, button
+
+    def test_the_window_comes_first_with_its_title_and_size(self):
+        ROOT.title("Monthly report")
+        self.build()
+        lines = uc.describe_window(ROOT, lines=True)
+        self.assertTrue(lines[0].startswith('The window "Monthly report"'), lines[0])
+        self.assertIn("%d by %d pixels" % (ROOT.winfo_width(), ROOT.winfo_height()),
+                      lines[0])
+        self.assertRegex(lines[0], r"holding \d+ widgets?\.$")
+
+    def test_a_window_without_a_title_leaves_the_title_out(self):
+        ROOT.title("")
+        self.build()
+        self.assertTrue(uc.describe_window(ROOT).startswith("The window,"))
+
+    def test_every_widget_is_there_in_layout_order(self):
+        self.build()
+        lines = uc.describe_window(ROOT, lines=True)
+        self.assertEqual(len(lines), 1 + len(list(uc._widgets_in(ROOT))))
+        text = " ".join(lines)
+        self.assertLess(text.index("A frame"), text.index('A label reading "Monthly report"'))
+        self.assertLess(text.index('A label reading "Monthly report"'),
+                        text.index('A ttk button reading "Save"'))
+
+    def test_each_widget_says_its_own_size_and_its_share_of_the_window(self):
+        card, label, button = self.build()
+        text = uc.describe_window(ROOT)
+        self.assertIn("%d by %d pixels" % (label.winfo_width(), label.winfo_height()), text)
+        share = int(round(label.winfo_width() * 100.0 / ROOT.winfo_width()))
+        self.assertIn("%d percent of the window's width" % share, text)
+
+    def test_a_widget_too_small_to_round_up_takes_less_than_one_percent(self):
+        divider = tk.Frame(self.page)
+        uc.apply(divider, "bg-slate-200 h-px")
+        divider.pack(fill="x")
+        ROOT.update()
+        self.assertIn("less than 1 percent of its height", uc.describe_window(ROOT))
+        self.assertIn("400 by 1 pixel,", uc.describe_window(ROOT))
+
+    def test_a_widget_across_the_top_says_so(self):
+        self.build()
+        lines = uc.describe_window(ROOT, lines=True)
+        page_line = [line for line in lines if line.startswith("A frame")][0]
+        self.assertIn("across the top", page_line)
+
+    def test_the_whole_picture_is_one_paragraph_unless_lines_are_asked_for(self):
+        self.build()
+        text = uc.describe_window(ROOT)
+        self.assertIsInstance(text, str)
+        self.assertNotIn("\n", text)
+        self.assertIsInstance(uc.describe_window(ROOT, lines=True), list)
+
+    def test_another_toplevel_can_be_described(self):
+        window = tk.Toplevel(ROOT)
+        try:
+            window.title("Settings")
+            window.geometry("300x200+0+0")
+            label = tk.Label(window, text="Sound")
+            uc.apply(label, "bg-white")
+            label.pack()
+            window.update()
+            text = uc.describe_window(window)
+            self.assertTrue(text.startswith('The window "Settings"'))
+            self.assertIn('A label reading "Sound"', text)
+        finally:
+            window.destroy()
+
+    def test_no_window_gives_an_empty_picture(self):
+        original = uc._focus_window
+        uc._focus_window = lambda: None
+        try:
+            self.assertEqual(uc.describe_window(), "")
+            self.assertEqual(uc.describe_window(lines=True), [])
+        finally:
+            uc._focus_window = original
+
+
+class DescribeKeysTests(unittest.TestCase):
+    """The keys, and the walk they drive through a window."""
+
+    # the sequences a real keypress produces, which Tk matches to the bindings
+    NEXT_KEY = "<Control-Shift-KeyPress-j>"
+    PREV_KEY = "<Control-Shift-KeyPress-k>"
+    WHOLE_WINDOW_KEY = "<Control-Shift-KeyPress-d>"
+    NEXT_KEY_ALSO = "<KeyPress-F8>"
+    PREV_KEY_ALSO = "<Shift-KeyPress-F8>"
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+        self.card = tk.Frame(self.page)
+        uc.apply(self.card, "bg-white p-2")
+        self.card.pack(fill="x")
+        self.label = tk.Label(self.card, text="Monthly report", anchor="w")
+        uc.apply(self.label, "bg-white describe")
+        self.label.pack(fill="x")
+        self.entry = tk.Entry(self.page)
+        uc.apply(self.entry, "bg-white")
+        self.entry.pack(fill="x")
+        self.button = ttk.Button(self.page, text="Save")
+        uc.apply(self.button, "bg-blue-600 fg-white")
+        self.button.pack(anchor="w")
+        ROOT.update()
+        self.window_line = self.voice.said[0]
+        self.voice.said = []
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def press(self, sequence, on=None):
+        """Press a key, as the user would: on the widget holding the keyboard."""
+        if on is None:
+            ROOT.focus_force()
+            ROOT.update()
+            on = ROOT
+        on.event_generate(sequence)
+        ROOT.update()
+
+    def walk(self, times):
+        for _ in range(times):
+            self.press(self.NEXT_KEY)
+        return self.voice.said[-1] if self.voice.said else ""
+
+    def describe_one(self, widget):
+        """The first words of a widget's full description, as the walk gives it."""
+        return uc.describe(widget).split(".")[0]
+
+    def test_one_handler_reads_the_keys_on_the_window(self):
+        self.assertTrue(ROOT.bind("<KeyPress>"))
+        # nothing is left to Tk's pattern matching, which is what Caps Lock broke
+        for pattern in ("<Control-Shift-D>", "<Control-Shift-J>", "<Control-Shift-K>"):
+            self.assertEqual(ROOT.bind(pattern), "", pattern)
+
+    def test_no_marker_means_no_keys(self):
+        plain = tk.Label(self.page, text="plain")
+        uc.apply(plain, "bg-white")
+        plain.pack()
+        ROOT.update()
+        uc._unbind_describe_keys(ROOT)
+        ROOT.update()
+        self.assertEqual(ROOT.bind(uc.WALK_FORWARD_KEY), "")
+
+    def test_f8_reads_the_next_widget_in_layout_order(self):
+        first = list(uc._widgets_in(ROOT))[0]
+        self.assertIn(uc.describe(first).split(".")[0], self.walk(1))
+        second = list(uc._widgets_in(ROOT))[1]
+        self.assertIn(uc.describe(second).split(".")[0], self.walk(1))
+
+    def test_the_walk_reaches_a_label_that_cannot_take_focus(self):
+        said = []
+        for _ in range(len(list(uc._widgets_in(ROOT)))):
+            said.append(self.walk(1))
+        self.assertTrue(any('A label reading "Monthly report"' in line for line in said),
+                        said)
+
+    def test_the_walk_says_the_widget_and_its_share_of_the_window(self):
+        line = self.walk(1)
+        self.assertIn("percent of the window's width", line)
+        self.assertIn("percent of its height", line)
+
+    def test_ctrl_shift_k_steps_back(self):
+        self.walk(2)
+        forward_two = self.voice.said[-1]
+        self.press(self.NEXT_KEY)
+        self.press(self.PREV_KEY)
+        self.assertEqual(self.voice.said[-1], forward_two)
+
+    def test_the_walk_wraps_round_to_the_first_widget(self):
+        count = len(list(uc._widgets_in(ROOT)))
+        first = self.walk(1)
+        self.walk(count)
+        self.assertEqual(self.voice.said[-1], first)
+
+    def test_the_walk_backwards_from_the_top_lands_on_the_last_widget(self):
+        last = uc.describe(list(uc._widgets_in(ROOT))[-1]).split(".")[0]
+        self.press(self.PREV_KEY)
+        self.assertIn(last, self.voice.said[-1])
+
+    def test_the_walk_leaves_the_real_focus_alone(self):
+        self.entry.focus_force()
+        ROOT.update()
+        for _ in range(3):
+            self.press(self.NEXT_KEY, on=self.entry)
+        self.assertIs(ROOT.focus_get(), self.entry)
+        self.assertEqual(len(self.voice.said), 3)
+
+    def test_the_order_is_fixed_when_the_walk_starts(self):
+        self.walk(2)
+        late = tk.Label(self.page, text="late arrival")
+        uc.apply(late, "bg-white")
+        late.pack()
+        ROOT.update()
+        line = self.walk(1)
+        self.assertNotIn("late arrival", line)
+
+    def test_describing_the_window_starts_the_walk_again(self):
+        self.walk(3)
+        mark = len(self.voice.said)
+        self.press(self.WHOLE_WINDOW_KEY)
+        self.assertTrue(self.voice.said[mark].startswith("The window"))
+        first = self.describe_one(list(uc._widgets_in(ROOT))[0])
+        self.assertIn(first, self.walk(1))
+
+    def test_the_opening_run_leaves_the_walk_at_the_top(self):
+        first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
+        self.assertIn(first, self.walk(1))
+
+    def test_a_destroyed_widget_is_skipped(self):
+        self.walk(1)                                  # the page
+        self.card.destroy()
+        ROOT.update()
+        # the card is gone, so the walk carries on with the text field under it
+        self.assertIn("A text field", self.walk(1))
+
+    def test_stop_describe_lets_the_keys_go(self):
+        uc.stop_describe()
+        self.assertEqual(ROOT.bind(uc.WALK_FORWARD_KEY), "")
+        self.assertNotIn(ROOT, uc._WALK)
+        self.press(self.NEXT_KEY)
+        self.assertEqual(self.voice.said, [])
+
+    # state 5 is Control and Shift together; state 7 adds Caps Lock, which is what
+    # arrives when Caps Lock is on and a letter is pressed with Shift held
+    CAPS_OFF, CAPS_ON = 5, 7
+
+    def press_with(self, keysym, state):
+        """Press a letter, with Caps Lock off or on, in either case."""
+        ROOT.focus_force()
+        ROOT.update()
+        ROOT.event_generate("<KeyPress>", keysym=keysym, state=state)
+        ROOT.update()
+
+    def test_the_window_key_fires_with_caps_lock_off_and_on(self):
+        widgets = len(list(uc._widgets_in(ROOT)))
+        for keysym in ("d", "D"):
+            for state in (self.CAPS_OFF, self.CAPS_ON):
+                mark = len(self.voice.said)
+                self.press_with(keysym, state)
+                new = self.voice.said[mark:]
+                # one whole run of the window: the shape, the bridge, then each in full
+                self.assertEqual(len(new), 2 + 2 * widgets, (keysym, state, new))
+                self.assertTrue(new[0].startswith("The window"), (keysym, state, new))
+                self.assertIn(uc.DETAIL_BRIDGE, new, (keysym, state))
+
+    def test_the_walk_key_fires_with_caps_lock_off_and_on(self):
+        widgets = list(uc._widgets_in(ROOT))
+        presses = [("j", self.CAPS_OFF), ("j", self.CAPS_ON),
+                   ("J", self.CAPS_OFF), ("J", self.CAPS_ON)]
+        for index, (keysym, state) in enumerate(presses):
+            mark = len(self.voice.said)
+            self.press_with(keysym, state)
+            new = self.voice.said[mark:]
+            self.assertEqual(len(new), 1, (keysym, state, new))
+            self.assertTrue(new[0].startswith(self.describe_one(widgets[index])),
+                            (keysym, state, new))
+
+    def test_the_back_key_fires_with_caps_lock_on(self):
+        self.press_with("k", self.CAPS_ON)
+        self.assertEqual(len(self.voice.said), 1)
+        last = list(uc._widgets_in(ROOT))[-1]
+        self.assertTrue(self.voice.said[0].startswith(self.describe_one(last)))
+
+    def test_a_plain_letter_still_types_and_does_not_walk(self):
+        self.entry.focus_force()
+        ROOT.update()
+        mark = len(self.voice.said)
+        self.entry.event_generate("<KeyPress>", keysym="d", state=0)
+        ROOT.update()
+        self.assertEqual(self.entry.get(), "d")
+        self.assertEqual(len(self.voice.said), mark)
+
+    def test_the_walk_key_fires_while_the_keyboard_is_in_a_field(self):
+        self.entry.focus_force()
+        ROOT.update()
+        mark = len(self.voice.said)
+        self.entry.event_generate("<KeyPress>", keysym="j", state=self.CAPS_ON)
+        ROOT.update()
+        self.assertEqual(len(self.voice.said), mark + 1)
+        self.assertEqual(self.entry.get(), "")
+
+    def test_a_letter_with_control_and_shift_is_read_in_code(self):
+        # the keysym arrives in whichever case, and with whatever other bits are set
+        self.press_with("d", self.CAPS_ON)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertEqual(uc.DESCRIBE_LETTERS, {"d": "window", "j": "forward", "k": "back"})
+
+    def test_the_walk_is_on_the_home_row_letters(self):
+        self.assertEqual(uc.WALK_FORWARD_KEY, "Ctrl+Shift+J")
+        self.assertEqual(uc.WALK_BACK_KEY, "Ctrl+Shift+K")
+        self.assertEqual(uc.DESCRIBE_WINDOW_KEY, "Ctrl+Shift+D")
+
+    def test_f8_still_walks_as_a_second_way(self):
+        first = uc.describe(list(uc._widgets_in(ROOT))[0]).split(".")[0]
+        self.press(self.NEXT_KEY_ALSO)
+        self.assertIn(first, self.voice.said[-1])
+        self.press(self.NEXT_KEY_ALSO)
+        self.press(self.PREV_KEY_ALSO)
+        self.assertIn(first, self.voice.said[-1])
+
+    def test_a_bare_letter_is_not_bound_and_still_types(self):
+        self.assertEqual(ROOT.bind("<KeyPress-j>"), "")
+        self.assertEqual(ROOT.bind("<KeyPress-k>"), "")
+        self.entry.focus_force()
+        ROOT.update()
+        self.entry.event_generate("<KeyPress-j>")
+        ROOT.update()
+        self.assertEqual(self.entry.get(), "j")
+
+    def test_a_walk_key_stops_the_opening_run_and_does_its_job(self):
+        # the opening run queued the whole window; the key cuts what is left of it
+        self.assertEqual(self.voice.cancels, 1)
+        self.press(self.NEXT_KEY)
+        self.assertEqual(self.voice.cancels, 2)
+        self.assertEqual(len(self.voice.said), 1)
+        first = list(uc._widgets_in(ROOT))[0]
+        self.assertTrue(self.voice.said[0].startswith(self.describe_one(first)))
+
+    def test_after_an_interruption_the_walk_carries_on_from_the_first_widget(self):
+        self.press(self.NEXT_KEY)
+        self.press(self.NEXT_KEY)
+        widgets = list(uc._widgets_in(ROOT))
+        self.assertTrue(self.voice.said[-1].startswith(self.describe_one(widgets[1])))
+
+    def test_the_whole_window_key_stops_the_opening_run_and_starts_it_again(self):
+        self.press(self.WHOLE_WINDOW_KEY)
+        self.assertEqual(self.voice.cancels, 2)
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertIn(uc.DETAIL_BRIDGE, self.voice.said)
+        widgets = len(list(uc._widgets_in(ROOT)))
+        self.assertEqual(len(self.voice.said), 2 + 2 * widgets)
+
+    def test_the_walk_key_puts_nothing_into_a_field(self):
+        self.entry.focus_force()
+        ROOT.update()
+        self.press(self.NEXT_KEY, on=self.entry)
+        self.assertEqual(self.entry.get(), "")
+        self.assertEqual(len(self.voice.said), 1)
+
+
+class DescribeOpeningTests(unittest.TestCase):
+    """The opening run waits for the window to settle, then says it in one go."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+
+    def mark(self, text):
+        label = tk.Label(self.page, text=text)
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        return label
+
+    def wait(self):
+        """Let the window settle for real, as the application does."""
+        deadline = time.monotonic() + (OPENING_DELAY + 4000) / 1000.0
+        while time.monotonic() < deadline and not self.voice.said:
+            ROOT.update()
+            time.sleep(0.02)
+
+    def test_nothing_is_said_before_the_window_has_settled(self):
+        self.mark("Monthly report")
+        ROOT.update()
+        self.assertEqual(self.voice.said, [])
+        self.assertIn(ROOT, uc._DESCRIBE_PENDING)
+
+    def test_the_window_is_read_out_once_it_has_settled(self):
+        self.mark("Monthly report")
+        self.wait()
+        self.assertTrue(self.voice.said, "nothing was said at all")
+        self.assertTrue(self.voice.said[0].startswith("The window"))
+        self.assertIn(uc.DETAIL_BRIDGE, self.voice.said)
+        after = self.voice.said[self.voice.said.index(uc.DETAIL_BRIDGE) + 1:]
+        self.assertTrue(any('A label reading "Monthly report".' in line for line in after))
+
+    def test_the_voice_is_cut_once_and_the_rest_is_queued(self):
+        for name in ("One", "Two", "Three"):
+            self.mark(name)
+        self.wait()
+        widgets = len(list(uc._widgets_in(ROOT)))
+        self.assertEqual(self.voice.cancels, 1)
+        # the window, a line each for the shape, the bridge, then each one in full
+        self.assertEqual(len(self.voice.said), 2 + 2 * widgets)
+
+
+class DescribeFocusTests(unittest.TestCase):
+    """The opening run takes the keyboard, so a script started from a console is heard."""
+
+    def setUp(self):
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        uc.OPENING_DELAY_MS = 0
+        self.voice = FakeVoice()
+        uc._SPEECH = self.voice
+        self.page = fresh()
+        self.other = tk.Toplevel(ROOT)
+        self.other.geometry("200x100+0+0")
+        ROOT.update()
+
+    def tearDown(self):
+        uc.OPENING_DELAY_MS = OPENING_DELAY
+        uc.stop_describe()
+        uc._unbind_describe_keys(ROOT)
+        uc._WALK.pop(ROOT, None)
+        uc._SPEECH = uc._SPEECH_UNTRIED
+        uc._DESCRIBE_ON = True
+        uc._SPEECH_ON = True
+        uc._DESCRIBE_PRINTED = weakref.WeakSet()
+        uc._DESCRIBE_PENDING = {}
+        uc._SPOKEN_AT = weakref.WeakKeyDictionary()
+        try:
+            self.other.destroy()
+        except tk.TclError:
+            pass
+
+    def keyboard_elsewhere(self):
+        """As when the terminal still holds the keyboard while the window opens."""
+        self.other.focus_force()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), self.other)
+
+    def test_the_opening_run_takes_the_keyboard(self):
+        self.keyboard_elsewhere()
+        label = tk.Label(self.page, text="Monthly report")
+        uc.apply(label, "bg-white describe")
+        label.pack()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), ROOT)
+
+    def test_a_window_without_the_marker_leaves_the_keyboard_alone(self):
+        self.keyboard_elsewhere()
+        label = tk.Label(self.page, text="plain")
+        uc.apply(label, "bg-white")
+        label.pack()
+        ROOT.update()
+        self.assertIs(ROOT.focus_get(), self.other)
 
 
 class RegressionTests(unittest.TestCase):

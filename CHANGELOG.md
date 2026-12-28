@@ -3,6 +3,72 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
+## Unreleased
+
+### Added
+
+- **The `describe` marker**: the word in a class string, `uc.apply(save, "bg-blue-600 describe")`,
+  marks a widget, and when the window opens the window is read out in two phases: its shape first
+  (the window itself, then one short line for each widget in layout order), and then each widget
+  in full, one after another. No print call is needed in the application, marked widgets inside
+  frames and nested containers are found, and both `tk` and `ttk` widgets work. The word paints
+  nothing and changes no layout, and an application with no marked widget reads nothing at all.
+- **`describe(widget)`**: what a widget looks like, in words. A colour is named and then described
+  (`slate-500, a mid grey-blue`), a size carries its unit, padding says which sides it is on, and
+  every state the widget has says what changes in it. `lines=True` returns the sentences as a
+  list, one per line, for a screen reader. `describe_classes()` does the same for a class string
+  with no widget, and `describe_test.py` at the root is a runnable example.
+- **`describe_window(window)`** describes the whole window: the window itself with its title and
+  size, then every widget inside it in layout order, each with what it is, the text it shows, its
+  own size, how much of the window's width and height it takes, and where it sits.
+- **Speaking the descriptions**: where NVDA is installed, a description is spoken through NVDA's
+  own controller client instead of printed, and a marked widget says itself again when it takes
+  keyboard focus. The client DLL is found from the NVDA install directory, the `NVDA_PATH`
+  environment variable, the `nvda.exe` entry Windows keeps, or the usual `Program Files` places.
+  No NVDA, NVDA not running, no Windows, or no DLL: the descriptions are printed exactly as
+  before, and nothing else changes.
+- **`describe_speech(on=None)`** turns the speaking off and on, and reports which it is. It is on
+  by default wherever a voice can be reached.
+- **The window takes the keyboard when it opens**: a Tk window started from a terminal does not
+  always get it, and the window then answers no key at all, which a blind user cannot fix by
+  clicking it. A window that carries the marker takes the keyboard itself when the opening run
+  begins, and on Windows asks to be the front window for a moment so the console cannot keep it.
+  An application without the marker is left alone.
+- **Three keys** on every window that has a marked widget: **Ctrl+Shift+D** reads the whole window
+  again in the same two phases as the opening, and **Ctrl+Shift+J** / **Ctrl+Shift+K** walk it one
+  widget at a time, forwards and back, reading each as it lands on it, including widgets that
+  cannot take the keyboard. The walk never moves the real focus, keeps its list while it is used,
+  and starts again from the top after the window has been described. J and K are under the hand on the home row; F8 and Shift+F8 walk it
+  the same way for anyone used to them. A bare letter is never bound, since it would be typed into
+  an Entry and lost. Ctrl+Tab was the obvious choice for the walk and was left alone because
+  ttk's Notebook cycles its tabs with it. Any of the keys stops the opening run where it has got
+  to, cutting the rest of the queued lines, and the walk starts again from the top.
+- **`stop_describe()`** takes the marker off every widget that carried it, unbinds the keys and
+  stops the reading, so the application behaves as if the class had never been there.
+  `undescribe()` is an alias.
+- **`focus-*`**: the keyboard state, alongside `hover-*`. It changes the widget while the widget
+  holds the focus and puts it back when the focus leaves, on `tk` and `ttk` widgets alike. Hover
+  and focus stack, with hover on top. Tk sends a focus event to a widget's parents as well, so a
+  container only lights up when it is the widget holding the focus.
+
+### Fixed
+
+- The opening run lost the first widgets: it queued the descriptions behind NVDA's own
+  announcement of the new window, so the opening ones were cut off. It now waits for the window to
+  settle, cancels once, and queues the lines in order with nothing cancelled in between.
+- The opening run only ever read the widgets that carried the marker, so a window's other widgets
+  never arrived unless the keyboard happened to reach them. It now reads the whole window, the
+  shape first and then every widget in full, and a widget that cannot take the keyboard, such as a
+  Label, is in it like any other.
+- **Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K did nothing while Caps Lock was on.** Tk counts
+  Caps Lock as a modifier of its own, and the keyboard reports a shifted letter in whichever case
+  it likes, so the key patterns did not match. The keys are read in code now: one handler on the
+  window lowercases the key it was, checks the Control and Shift bits, and ignores Caps Lock and
+  everything else, so nothing depends on how Tk spells the modifiers. One keypress is still one
+  step, and a plain letter still types.
+- A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a widget that
+  was both hovered and disabled lost them. Both variants carry them now.
+
 ## 0.1.5
 
 The spacing family, so a class string can lay a page out without hand-written numbers in

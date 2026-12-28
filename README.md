@@ -146,9 +146,11 @@ which is Tailwind's default border colour.
 widget's actual corners, on the same scale as the spacing utilities, and a text widget's
 padding is raised to match. See [Rounded corners](#rounded-corners) for how.
 
-**States** - prefix any utility with `hover-` or `disabled-`, written either `hover-bg-blue-700`
-or `hover:bg-blue-700`. Hover works on `tk` and `ttk` widgets. `disabled-*` goes through the
-ttk style's own state map, so it applies to `ttk` widgets and not to classic `tk` ones.
+**States** - prefix any utility with `hover-`, `focus-` or `disabled-`, written either
+`hover-bg-blue-700` or `hover:bg-blue-700`. Hover and focus work on `tk` and `ttk` widgets,
+and the two stack: a focused button the pointer is over shows the hover colours on top of the
+focus ones. `disabled-*` goes through the ttk style's own state map, so it applies to `ttk`
+widgets and not to classic `tk` ones.
 
 **Other** - `underline`, `line-through`, `truncate`, `leading-*` (a `tk.Text` only),
 `cursor-*`, `ring-*` (Tk's highlight ring), `shadow-*` (a bevel, not a real shadow) and
@@ -299,6 +301,151 @@ uc.apply(button, "bg-[#1da1f2] text-[15] px-[1.5rem] rounded-[6] border-[3]")
 
 Numbers are pixels and the `px` and `rem` suffixes are understood. Colours can be `#rgb`,
 `#rrggbb`, or any X11 colour name Tk knows.
+
+## Describing a widget
+
+Write the word `describe` in a widget's class string, and that widget describes itself when the
+window opens:
+
+```python
+save = ttk.Button(card, text="Save changes")
+uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg describe")
+```
+
+Nothing else in the application calls anything. The window opens and is read out in two phases.
+First its shape: the window itself, then one short line for each widget in layout order, so the
+whole window arrives quickly. Then, straight after, the detail: each widget in full, one after
+another, the same words the walk gives for it. On Windows with NVDA installed it is spoken;
+anywhere else it is printed:
+
+```
+The window "Monthly report", 480 by 320 pixels, holding 5 widgets.
+A frame, in the middle.
+A label reading "Monthly report", across the top.
+A text field, in the middle.
+A ttk button reading "Save changes", down the left side.
+Now the details, one widget at a time.
+A frame. It is 480 by 320 pixels. Background slate-100, a very light grey-blue. 24 pixels of
+padding on all sides. Styled by bg-slate-100 p-6. It takes 100 percent of the window's width and
+100 percent of its height, in the middle.
+... and then the same in full for the label, the text field and the button.
+```
+
+Every widget in the window is read, not only the marked ones: the marker says "read this window
+out", and a widget that cannot take the keyboard, such as a Label, belongs in the picture as much
+as the rest. Any of the three keys below stops the run at once, so a big window cannot talk for
+minutes on end. The opening happens once per window, and a widget whose line has just been spoken is
+not repeated when the keyboard lands on it straight afterwards.
+
+Marked widgets are found wherever they are: inside frames and nested containers, `tk` and `ttk`
+alike. The word paints nothing and changes no layout. An application with no marked widget prints
+nothing at all.
+
+The window also takes the keyboard when it opens. A Tk window started from a terminal does not
+always get it: the terminal keeps it, and the window then answers no key at all, which is not
+something a blind user can fix by clicking the window. A window that carries the marker takes the
+keyboard itself, so the script can be launched and heard without touching anything else. On
+Windows it also asks to be the front window for a moment, because Windows keeps the keyboard with
+the front window. An application that does not use the marker is left alone.
+
+`uc.stop_describe()` takes the marker off every widget that carried it and stops the reading, so
+the application behaves as if the word had never been written. `uc.undescribe()` is the same
+function under the name it was first asked for.
+
+### Hearing it
+
+Where NVDA is installed, the descriptions are spoken rather than printed. tkwind finds NVDA's own
+controller client (`nvdaControllerClient64.dll`, or the 32-bit one for a 32-bit Python) in the
+NVDA install directory on the machine, through the `NVDA_PATH` environment variable, the `nvda.exe`
+entry Windows keeps for it, or the usual `Program Files` places, and asks it to say each
+description. A marked widget also says itself again when it takes keyboard focus, so a window can
+be read by walking through it with Tab, and a description that was just read out is not repeated.
+
+`uc.describe_speech(False)` turns the speaking off and `uc.describe_speech(True)` turns it back
+on; `uc.describe_speech()` with no argument says which it is. Speech is on by default wherever a
+voice can be reached.
+
+### The whole window, and the walk through it
+
+Three keys work on any window that has a marked widget in it:
+
+- **Ctrl+Shift+D** reads the whole window again, in the same two phases as the opening: the shape
+  of the window first, then every widget in full, and the walk starts again from the top.
+- **Ctrl+Shift+J** and **Ctrl+Shift+K** walk the window one widget at a time, forwards and back,
+  reading each one as it lands on it. J and K sit next to each other on the home row and J carries
+  the physical bump, so they are found without looking and without leaving the keyboard. The walk
+  covers every widget, including the ones that cannot take the keyboard: a Label never gets focus,
+  so Tab alone would never reach it. It never moves the real keyboard focus, the list is fixed
+  when the walk starts so pressing the key again goes on through the same widgets, and it starts
+  again from the top once the window has been described.
+- **F8** and **Shift+F8** walk it the same way, for anyone used to them.
+
+Any of the three stops the opening run wherever it has got to: the rest of the queued lines are
+cut, and the key does what it says. After an interruption the walk is at the top, so the next
+Ctrl+Shift+J gives the first widget and Ctrl+Shift+K the last. The controller NVDA exposes has no
+way to say which line is being spoken, so the run cannot know how far it got; the walk starting
+from the top is the one place it can pick up from.
+
+A bare letter is never bound: a plain J would be typed into an Entry and lost before the
+application could see it, and the walk would swallow the key from anyone typing.
+
+Caps Lock being on is normal for anyone using it as the NVDA key. The keys are not matched by Tk at
+all: one handler on the window reads each keypress, lowercases the key it was and looks at the
+Control and Shift bits. Caps Lock is not one of the bits it looks at, so neither Caps Lock nor the
+case the keyboard happens to report can break it.
+
+Ctrl+Tab would have been the obvious key for the walk, but ttk's own Notebook already cycles its
+tabs with it. Tk, ttk and Windows leave Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K alone, and
+NVDA only takes a key while its own modifier is held down, so these reach the application.
+
+The same picture is a call, for anything that wants it in code:
+
+```python
+print(uc.describe_window(root))                    # the whole window, one paragraph
+for line in uc.describe_window(root, lines=True):  # one widget per line
+    print(line)
+```
+
+which reads like this:
+
+```
+The window "Monthly report", 480 by 320 pixels, holding 5 widgets. A frame, 480 by 320 pixels, it
+takes 100 percent of the window's width and 100 percent of its height, in the middle. A label
+reading "Monthly report", 432 by 38 pixels, it takes 90 percent of the window's width and 12
+percent of its height, across the top.
+```
+
+The percentages are the widget's measured width and height against the window's measured width and
+height, rounded to the nearest whole number, and "less than 1 percent" where a widget is too small
+to round up. The position is the widget's centre against the window, cut into thirds: top, middle
+or bottom, and left, centre or right.
+
+With no NVDA, with NVDA not running, on Linux or macOS, or with speech turned off, there is no
+voice to use: the descriptions are printed to the console exactly as they were before there was
+any speech. A missing DLL is an ordinary case, not an error.
+
+Every colour is named and then described: `slate-500` reads as `slate-500, a mid grey-blue`. A
+colour from outside the theme is described from its own hue and lightness, so `bg-[#1da1f2]`
+reads as `#1da1f2, a bright sky blue`. Sizes carry their unit, padding says which sides it is on,
+and every state the widget has says what changes in it. A limit that would otherwise mislead is
+said out loud: a `ring-*` on a `ttk` widget is reported as a ring that widget does not draw.
+
+The same description is available directly, without the marker:
+
+```python
+print(uc.describe(save))                 # one paragraph
+for line in uc.describe(save, lines=True):   # one sentence per line, for a screen reader
+    print(line)
+print(uc.describe_classes("bg-white p-4"))   # a class string, with no widget at all
+```
+
+`describe_test.py` and `describe_simple.py` at the root of the repository are runnable examples.
+`describe_test.py` prints five widgets by hand; `describe_simple.py` is the marker form, with no
+print call in it at all:
+
+```
+python describe_simple.py
+```
 
 ## What tkwind does not do
 

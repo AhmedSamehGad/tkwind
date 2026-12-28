@@ -7,14 +7,20 @@ Tailwind-style utility classes for Tkinter.
 rounded-* paints real rounded corners: four corner masks over the widget, drawn as
 antialiased images when Pillow is installed and as Canvas items when it is not.
 See README.md for the full explanation.
+
+describe(widget) says what a widget looks like in words, so a screen reader can
+read a window back to the person who built it.
 """
 
 from __future__ import annotations
 
+import colorsys
+import ctypes
 import hashlib
 import json
 import math
 import os
+import time
 import warnings
 import weakref
 import tkinter as tk
@@ -291,7 +297,7 @@ class UnknownUtility(ValueError):
 
 
 # Parser: class string in, one merged style dict out
-_STATES = ("hover", "disabled")
+_STATES = ("hover", "focus", "disabled")
 
 # Longest prefix first, so px- is not swallowed by p-
 _PADDING = (("px-", "x"), ("py-", "y"), ("pt-", "y"), ("pb-", "y"),
@@ -486,6 +492,11 @@ def _utility(name):
 
     if name == "truncate":
         return {"truncate": True}
+
+    if name == "describe":
+        # Not a utility: a marker. The widget prints its own description when the
+        # window opens. See the describe marker section below.
+        return {"describe": True}
 
     if name.startswith("order-"):
         rest = name[6:]
@@ -1808,6 +1819,117 @@ def _pointer_inside(widget):
         return False
 
 
+# States: hover while the pointer is over the widget, focus while it holds the
+# keyboard. A state class changes the look and nothing else, and the two stack:
+# a focused button that is hovered shows the focus colours with the hover ones
+# on top of them, so hover is applied last.
+_LIVE_STATES = ("focus", "hover")
+
+
+def _states_on(widget):
+    return getattr(widget, "_uc_on", ())
+
+
+def _state_style(widget):
+    """The resolved style with every state that is on right now folded in."""
+    style = getattr(widget, "_uc_resolved", None) or {}
+    merged = _merge(style, {})
+    states = style.get("states") or {}
+    for name in _LIVE_STATES:
+        if name in _states_on(widget):
+            merged.update(states.get(name) or {})
+    return merged, states
+
+
+def _state_tag(widget):
+    """A short tag naming the states that are on: '', 'h', 'f' or 'hf'."""
+    return "".join(name[0] for name in _LIVE_STATES if name in _states_on(widget))
+
+
+def _set_state(widget, name, on):
+    """Turn one state on or off and paint the widget as it looks now."""
+    active = set(_states_on(widget))
+    if on == (name in active):
+        return
+    if on:
+        active.add(name)
+    else:
+        active.discard(name)
+    widget._uc_on = active
+    _show_state(widget)
+
+
+def _show_state(widget):
+    """Paint the widget as its base style plus the states that are on."""
+    style, states = _state_style(widget)
+    if not style:
+        return
+    if isinstance(widget, ttk.Widget):
+        widget.configure(style=_ttk_style(widget, style, variant=_state_tag(widget),
+                                          states=states))
+    else:
+        _tk_configure(widget, style)
+    _apply_round(widget, style)
+
+
+def _bind_states(widget, style):
+    """Bind hover and focus where the style has them, drop them where it has not."""
+    states = style.get("states") or {}
+    if states.get("hover"):
+        _bind_hover(widget,
+                    lambda: _set_state(widget, "hover", True),
+                    lambda: _set_state(widget, "hover", False))
+    else:
+        _clear_hover(widget)
+    if states.get("focus"):
+        _bind_focus(widget,
+                    lambda: _set_state(widget, "focus", True),
+                    lambda: _set_state(widget, "focus", False))
+    else:
+        _clear_focus(widget)
+
+
+# Tk sends FocusIn to a widget's parents as well as to the widget itself, so the
+# widget that really holds the keyboard is the one to ask.
+def _has_focus(widget):
+    try:
+        return widget.focus_get() is widget
+    except (tk.TclError, KeyError):
+        return False
+
+
+def _focus_enter(widget):
+    actions = getattr(widget, "_uc_focus", None)
+    if actions and _has_focus(widget):
+        actions[0]()
+
+
+def _focus_leave(widget):
+    actions = getattr(widget, "_uc_focus", None)
+    if actions and not _has_focus(widget):
+        actions[1]()
+
+
+def _bind_focus(widget, on_enter, on_leave):
+    widget._uc_focus = (on_enter, on_leave)
+    old = getattr(widget, "_uc_focus_ids", ())
+    if old:
+        widget.unbind("<FocusIn>", old[0])
+        widget.unbind("<FocusOut>", old[1])
+    enter_id = widget.bind("<FocusIn>", lambda _e: _focus_enter(widget), add="+")
+    leave_id = widget.bind("<FocusOut>", lambda _e: _focus_leave(widget), add="+")
+    widget._uc_focus_ids = (enter_id, leave_id)
+
+
+def _clear_focus(widget):
+    widget._uc_focus = None
+    old = getattr(widget, "_uc_focus_ids", ())
+    if old:
+        widget.unbind("<FocusIn>", old[0])
+        widget.unbind("<FocusOut>", old[1])
+        widget._uc_focus_ids = ()
+
+
 def _forward_click(widget, event, sequence):
     """A click on a corner belongs to the widget underneath it."""
     if event is None:
@@ -2044,6 +2166,9 @@ def _apply_style(widget, style, reset=False):
     _apply_flex(widget, style)
     _apply_spacing(widget, style)
     _apply_round(widget, style)
+    if _states_on(widget):
+        # A state that was on when the classes changed is painted again
+        _show_state(widget)
 
 
 def apply(widget, classes="", **overrides):
@@ -2081,7 +2206,1241 @@ def apply(widget, classes="", **overrides):
     # What is left in the style is what the widget should look like, so anything a
     # breakpoint has just dropped goes back to the value it had before tkwind
     _apply_style(widget, resolved, reset=True)
+    if record["style"].get("describe"):
+        _mark(widget)
+    else:
+        _MARKED.discard(widget)
     return resolved
+
+
+# --- describe: what a widget looks like, in words ---------------------------
+#
+# A blind developer should be able to hear a screen. describe() turns the style a
+# widget is carrying into sentences: a colour is named and then described, a size
+# carries its unit, and every state says what changes in it. It never reads a hex
+# code out on its own.
+
+# The theme's colour families, in words
+_FAMILY_WORDS = {
+    "slate": "grey-blue", "gray": "grey", "zinc": "cool grey", "neutral": "grey",
+    "stone": "warm grey", "red": "red", "orange": "orange", "amber": "amber",
+    "yellow": "yellow", "lime": "lime green", "green": "green",
+    "emerald": "emerald green", "teal": "teal", "cyan": "cyan", "sky": "sky blue",
+    "blue": "blue", "indigo": "indigo", "violet": "violet", "purple": "purple",
+    "fuchsia": "fuchsia", "pink": "pink", "rose": "rose",
+}
+
+# How light a shade of a family is, in words
+_SHADE_WORDS = {
+    50: "very light", 100: "very light", 200: "light", 300: "light",
+    400: "medium", 500: "mid", 600: "deep", 700: "dark", 800: "very dark",
+    900: "very dark", 950: "near-black",
+}
+
+# Hues by degree, for a colour that is not one of the theme's
+_HUE_WORDS = (
+    (15, "red"), (40, "orange"), (65, "yellow"), (95, "lime green"),
+    (150, "green"), (175, "teal"), (195, "cyan"), (220, "sky blue"),
+    (265, "blue"), (290, "indigo"), (320, "violet"), (345, "magenta"),
+    (361, "red"),
+)
+
+# Tk cursor names, in words
+_CURSOR_WORDS = {
+    "hand2": "a hand", "arrow": "an arrow", "xterm": "a text bar",
+    "watch": "a watch", "fleur": "a four-way arrow", "crosshair": "a crosshair",
+    "X_cursor": "a cross", "question_arrow": "a question mark", "none": "nothing",
+}
+
+# What a widget is called out loud
+_WIDGET_WORDS = {
+    "Button": "button", "Label": "label", "Frame": "frame", "Canvas": "canvas",
+    "Entry": "text field", "Text": "text box", "Listbox": "list",
+    "Toplevel": "window", "Checkbutton": "checkbox", "Radiobutton": "radio button",
+    "Menubutton": "menu button", "Scale": "slider", "Scrollbar": "scrollbar",
+    "Spinbox": "spin box", "Message": "text block",
+    "TButton": "button", "TLabel": "label", "TFrame": "frame", "TEntry": "text field",
+    "TCombobox": "drop-down list", "TNotebook": "tabbed panel",
+    "TTreeview": "tree view", "TProgressbar": "progress bar", "TScale": "slider",
+    "TCheckbutton": "checkbox", "TRadiobutton": "radio button",
+    "TScrollbar": "scrollbar", "TSpinbox": "spin box", "TLabelFrame": "group box",
+    "TPanedwindow": "split panel", "TSeparator": "divider",
+}
+
+# The four sides of a box, in the order the padding and margin classes set them
+_SIDE_NAMES = ("top", "right", "bottom", "left")
+
+_ALIGN_WORDS = {"w": "on the left", "center": "in the middle", "e": "on the right"}
+
+_JUSTIFY_WORDS = {
+    "start": "packed to the start", "center": "centred", "end": "packed to the end",
+    "between": "spread out to the edges",
+}
+
+# How each state is announced, and what its classes change
+_STATE_OPENERS = {
+    "hover": "When the pointer is over it",
+    "focus": "When it has keyboard focus",
+    "disabled": "When it is disabled",
+}
+
+_COLOUR_INDEX = None
+
+
+def _colour_index():
+    """Every colour in the theme, keyed by hex, as (name, words)."""
+    global _COLOUR_INDEX
+    if _COLOUR_INDEX is None:
+        index = {}
+        for family, value in THEME["colors"].items():
+            if isinstance(value, dict):
+                for shade, hexv in value.items():
+                    words = "%s %s" % (_SHADE_WORDS.get(shade, "mid"),
+                                       _FAMILY_WORDS.get(family, family))
+                    index.setdefault(hexv.lower(), ("%s-%s" % (family, shade), words))
+            elif isinstance(value, str) and value.startswith("#"):
+                index.setdefault(value.lower(), (family, family))
+        _COLOUR_INDEX = index
+    return _COLOUR_INDEX
+
+
+def _join(pieces):
+    """'a', 'a and b', 'a, b and c'."""
+    pieces = [piece for piece in pieces if piece]
+    if len(pieces) < 2:
+        return pieces[0] if pieces else ""
+    return ", ".join(pieces[:-1]) + " and " + pieces[-1]
+
+
+def _article(words):
+    return ("an " if words[:1].lower() in "aeiou" else "a ") + words
+
+
+def _lightness_words(lightness):
+    if lightness < 0.25:
+        return "very dark"
+    if lightness < 0.42:
+        return "dark"
+    if lightness < 0.58:
+        return "mid"
+    if lightness < 0.72:
+        return "light"
+    if lightness < 0.88:
+        return "very light"
+    return "pale"
+
+
+def _words_for_hex(hexv):
+    """Words for any #rrggbb: 'mid grey-blue', 'bright blue', 'dark grey'."""
+    try:
+        red, green, blue = (int(hexv[start:start + 2], 16) / 255
+                            for start in (1, 3, 5))
+    except (ValueError, TypeError):
+        return ""
+    hue, lightness, saturation = colorsys.rgb_to_hls(red, green, blue)
+    if lightness < 0.07:
+        return "near-black"
+    if lightness > 0.96:
+        return "near-white"
+    shade = _lightness_words(lightness)
+    if saturation < 0.08:
+        return shade + " grey"
+    word = next(name for limit, name in _HUE_WORDS if hue * 360 <= limit)
+    if saturation > 0.8 and 0.35 < lightness < 0.7:
+        return "bright " + word
+    if saturation < 0.3:
+        word = "muted " + word
+    return shade + " " + word
+
+
+def _colour_phrase(widget, colour):
+    """A colour as a name and then as words: 'slate-500, a mid grey-blue'."""
+    if not colour:
+        return ""
+    text = str(colour)
+    if text == "transparent":
+        return "transparent, so whatever is behind it shows through"
+    hexv = str(_rgb(widget, text) if widget is not None else text).lower()
+    name, words = _colour_index().get(hexv, (None, None))
+    if name is None:
+        if not hexv.startswith("#"):
+            return text
+        name, words = hexv, _words_for_hex(hexv)
+    if not words or words == name:
+        return name
+    if not words.startswith(("a ", "an ")):
+        words = _article(words)
+    return "%s, %s" % (name, words)
+
+
+def _side_phrase(sides):
+    """'on all sides', 'on the left and right', 'above and below', 'on the top'."""
+    sides = set(sides)
+    if sides == set(_SIDE_NAMES):
+        return "on all sides"
+    if sides == {"left", "right"}:
+        return "on the left and right"
+    if sides == {"top", "bottom"}:
+        return "above and below"
+    if len(sides) == 1:
+        side = sides.pop()
+        return {"top": "above", "bottom": "below"}.get(side, "on the " + side)
+    named = [side for side in _SIDE_NAMES if side in sides]
+    return "on the " + _join(named)
+
+
+def _widget_words(widget):
+    """'ttk button', 'label', 'frame'."""
+    name = widget.winfo_class()
+    word = _WIDGET_WORDS.get(name, name.lower())
+    return "ttk " + word if isinstance(widget, ttk.Widget) else word
+
+
+def _identity_words(widget):
+    """'A ttk button reading "Save changes"', with no full stop of its own."""
+    words = _widget_words(widget)
+    shown = _shown_text(widget)
+    if not shown:
+        return "A " + words
+    return "A %s %s" % (words, shown)
+
+
+def _identity(widget):
+    """'A ttk button reading "Save changes".'"""
+    sentence = _identity_words(widget)
+    # a quote closes on the text's own full stop, so only add one when it is open
+    return sentence if sentence.endswith(('"', ".")) else sentence + "."
+
+
+def _size_sentence(widget):
+    try:
+        width, height = widget.winfo_width(), widget.winfo_height()
+    except tk.TclError:
+        return None
+    if width <= 1 or height <= 1:
+        return None
+    return "It is %s." % _pixel_words(width, height)
+
+
+def _background_sentence(widget, style):
+    colour = style.get("bg")
+    if colour == "transparent":
+        return "No background of its own, so whatever is behind it shows through."
+    if _paintable(colour):
+        return "Background %s." % _colour_phrase(widget, colour)
+    return None
+
+
+def _text_colour_sentence(widget, style):
+    if _paintable(style.get("fg")):
+        return "Text %s." % _colour_phrase(widget, style["fg"])
+    return None
+
+
+def _font_sentence(style):
+    size = style.get("font_size")
+    family = style.get("font_family")
+    extras = []
+    if style.get("font_weight") == "bold":
+        extras.append("bold")
+    if style.get("font_slant") == "italic":
+        extras.append("in italics")
+    if style.get("underline"):
+        extras.append("underlined")
+    if style.get("overstrike"):
+        extras.append("struck through")
+    if not size and not family and not extras:
+        return None
+    if size:
+        head = "Text at %d pixels" % int(size)
+        if family:
+            head = "Text in %s at %d pixels" % (family, int(size))
+    elif family:
+        head = "Text in " + family
+    else:
+        head = "The text is"
+    if not extras:
+        return head + "."
+    return head + (", " if size or family else " ") + _join(extras) + "."
+
+
+def _align_sentence(style):
+    align = style.get("align_x")
+    if not align:
+        return None
+    return "Text lined up %s." % _ALIGN_WORDS.get(align, align)
+
+
+def _padding_sentence(style):
+    padx = int(style.get("padx") or 0)
+    pady = int(style.get("pady") or 0)
+    if not padx and not pady:
+        if "padx" in style or "pady" in style:
+            return "No padding."
+        return None
+    if padx == pady:
+        return "%d pixels of padding %s." % (padx, _side_phrase(_SIDE_NAMES))
+    pieces = []
+    if padx:
+        pieces.append("%d pixels on the left and right" % padx)
+    if pady:
+        pieces.append("%d pixels above and below" % pady)
+    return "Padding of %s." % _join(pieces)
+
+
+def _margin_sentence(style):
+    given = [(side, style.get("m" + side[0])) for side in _SIDE_NAMES]
+    given = [(side, value) for side, value in given if value]
+    if not given:
+        return None
+    pieces = []
+    numbers = {}
+    for side, value in given:
+        if value != "auto":
+            numbers.setdefault(int(value), []).append(side)
+    for value, sides in numbers.items():
+        pieces.append("a margin of %d pixels %s" % (value, _side_phrase(sides)))
+    auto = [side for side, value in given if value == "auto"]
+    if auto:
+        pieces.append("an automatic margin %s centres it" % _side_phrase(auto))
+    sentence = _join(pieces)
+    return sentence[:1].upper() + sentence[1:] + "."
+
+
+def _border_sentence(widget, style):
+    width = style.get("border_width")
+    if not width:
+        return None
+    sentence = "A %d pixel border" % int(width)
+    if _paintable(style.get("border_color")):
+        sentence += " in " + _colour_phrase(widget, style["border_color"])
+    relief = style.get("relief")
+    if relief in ("raised", "sunken", "groove", "ridge"):
+        sentence += ", drawn as a %s edge" % relief
+    return sentence + "."
+
+
+def _corner_sentence(style):
+    radius = style.get("rounded")
+    if radius is None:
+        return None
+    if radius >= _FULL_RADIUS:
+        return "Fully rounded ends, so it is a pill shape."
+    if not radius:
+        return "Square corners."
+    return "Rounded corners, %d pixel radius." % int(radius)
+
+
+def _ring_sentence(widget, style):
+    width = style.get("ring_width")
+    if width is None:
+        return None
+    if not width:
+        return "No ring."
+    if widget is not None and isinstance(widget, ttk.Widget):
+        return ("A %d pixel ring was asked for, but a ttk widget draws no ring."
+                % int(width))
+    colour = style.get("ring_color") or THEME["ring_default"]
+    return "A %d pixel ring in %s, just outside the edge." % (
+        int(width), _colour_phrase(widget, colour))
+
+
+def _cursor_sentence(style):
+    cursor = style.get("cursor")
+    if not cursor:
+        return None
+    return "The pointer turns into %s over it." % _CURSOR_WORDS.get(cursor, cursor)
+
+
+def _truncate_sentence(widget, style):
+    if not style.get("truncate"):
+        return None
+    if widget is not None and not _has_text(widget):
+        return None
+    return "Text that does not fit is shortened and ends in three dots."
+
+
+def _fill_sentence(style):
+    pieces = []
+    if style.get("w_full"):
+        pieces.append("the width of its parent")
+    if style.get("h_full"):
+        pieces.append("the height of its parent")
+    if not pieces:
+        return None
+    return "It fills %s." % _join(pieces)
+
+
+def _flex_sentence(style):
+    if not style.get("flex"):
+        return None
+    direction = "column" if style.get("flex_dir") == "col" else "row"
+    pieces = []
+    if style.get("justify"):
+        pieces.append(_JUSTIFY_WORDS.get(style["justify"], style["justify"]))
+    sentence = "Its children sit in a %s" % direction
+    if pieces:
+        sentence += ", " + _join(pieces)
+    if style.get("gap"):
+        sentence += ", with %d pixels between them" % int(style["gap"])
+    if style.get("wrap"):
+        sentence += ", and they wrap onto a new line when the row runs out of room"
+    return sentence + "."
+
+
+def _state_changes(widget, key, value):
+    """What one key of a state's rule changes, in words."""
+    if key in ("bg", "fg", "border_color", "ring_color"):
+        label = {"bg": "the background", "fg": "the text colour",
+                 "border_color": "the border colour",
+                 "ring_color": "the ring colour"}[key]
+        return "%s becomes %s" % (label, _colour_phrase(widget, value))
+    if key in ("border_width", "ring_width"):
+        label = "border" if key == "border_width" else "ring"
+        if not value:
+            return "the %s goes" % label
+        return "the %s becomes %d pixels wide" % (label, int(value))
+    if key == "rounded":
+        if value >= _FULL_RADIUS:
+            return "the ends become fully rounded"
+        if not value:
+            return "the corners become square"
+        return "the corners become rounded to %d pixels" % int(value)
+    if key == "font_weight":
+        return "the text becomes %s" % value
+    if key == "font_size":
+        return "the text becomes %d pixels" % int(value)
+    if key in ("padx", "pady"):
+        axis = "on the left and right" if key == "padx" else "above and below"
+        return "the padding %s becomes %d pixels" % (axis, int(value))
+    if key == "cursor":
+        return "the pointer becomes " + _CURSOR_WORDS.get(value, value)
+    if key == "align_x":
+        return "the text lines up " + _ALIGN_WORDS.get(value, value)
+    if key == "underline":
+        return ("the text becomes underlined" if value
+                else "the text stops being underlined")
+    if key == "relief":
+        return "the edge becomes %s" % value
+    return "%s becomes %s" % (str(key).replace("_", " "), value)
+
+
+def _state_sentence(widget, style, name, ttk_widget):
+    rule = (style.get("states") or {}).get(name)
+    if not rule:
+        return None
+    changes = [_state_changes(widget, key, value) for key, value in rule.items()
+               if key != "unknown"]
+    if not changes:
+        return None
+    sentence = "%s, %s." % (_STATE_OPENERS.get(name, "When it is " + name),
+                            _join(changes))
+    if name == "disabled" and not ttk_widget:
+        sentence += " Only ttk widgets show that one."
+    return sentence
+
+
+def _describe_parts(widget, style):
+    """Every sentence that describes one style, in the order a person reads it."""
+    ttk_widget = widget is not None and isinstance(widget, ttk.Widget)
+    sentences = [
+        _background_sentence(widget, style),
+        _text_colour_sentence(widget, style),
+        _font_sentence(style),
+        _align_sentence(style),
+        _padding_sentence(style),
+        _margin_sentence(style),
+        _border_sentence(widget, style),
+        _corner_sentence(style),
+        _ring_sentence(widget, style),
+        _cursor_sentence(style),
+        _truncate_sentence(widget, style),
+        _fill_sentence(style),
+        _flex_sentence(style),
+    ]
+    for name in ("hover", "focus", "disabled"):
+        sentences.append(_state_sentence(widget, style, name, ttk_widget))
+    return [sentence for sentence in sentences if sentence]
+
+
+def describe(widget, lines=False):
+    """Say what a styled widget looks like, in sentences.
+
+    The sentences are written to be listened to: a colour is named and then
+    described ("slate-500, a mid grey-blue"), a size carries its unit, and every
+    state the widget has says what changes in it. `lines=True` returns the
+    sentences as a list, one per line, which a screen reader can read straight
+    down; the default is one paragraph.
+    """
+    parts = [_identity(widget)]
+    size = _size_sentence(widget)
+    if size:
+        parts.append(size)
+    style = getattr(widget, "_uc_resolved", None)
+    if style:
+        parts.extend(_describe_parts(widget, style))
+    else:
+        parts.append("It has no tkwind classes on it.")
+    classes = (getattr(widget, "_uc_record", None) or {}).get("classes") or ""
+    # the marker is not a class that paints anything, so it is not read out
+    classes = " ".join(part for part in classes.split() if part != "describe")
+    if classes:
+        parts.append("Styled by " + classes + ".")
+    return parts if lines else " ".join(parts)
+
+
+def describe_classes(classes, lines=False):
+    """Say what a class string would look like, without building a widget.
+
+    Useful for checking a class string quickly, and for tests: no window is
+    opened, so it works on a machine with no display.
+    """
+    parts = _describe_parts(None, parse(classes))
+    if not parts:
+        parts = ["Those classes change nothing that can be seen."]
+    return parts if lines else " ".join(parts)
+
+
+# --- the describe marker ---------------------------------------------------
+#
+# The word "describe" inside a class string marks a widget:
+#
+#     uc.apply(save, "bg-blue-600 fg-white describe")
+#
+# When the window opens, the window itself is read out and then every marked
+# widget in it, so a screen can be heard without a print call in the
+# application. Two keys read it again at any moment: one describes the whole
+# window, the other walks it widget by widget. One call, stop_describe(), takes
+# the marker off every widget and stops all of it.
+
+# How long the window is left to settle before it is read out on opening
+OPENING_DELAY_MS = 600
+
+# What is said between the shape of the window and the detail of each widget, so
+# the two phases can be told apart by ear
+DETAIL_BRIDGE = "Now the details, one widget at a time."
+
+# The whole window, and the walk through it one widget at a time. The walk sits
+# on J and K: they are next to each other on the home row, J carries the physical
+# bump, and both are under the hand without looking. Ctrl+Tab is taken by ttk's
+# own Notebook, which cycles its tabs with it, and a bare letter is never bound
+# because it would be typed into an Entry and lost. NVDA only takes a key while
+# its own modifier is held, so these reach the application.
+DESCRIBE_WINDOW_KEY = "Ctrl+Shift+D"
+WALK_FORWARD_KEY = "Ctrl+Shift+J"
+WALK_BACK_KEY = "Ctrl+Shift+K"
+
+# The function keys keep working as a second way to walk, for anyone used to them
+WALK_FORWARD_ALSO = ("F8",)
+WALK_BACK_ALSO = ("Shift+F8",)
+
+# The modifier bits of a Tk key event. Caps Lock is a bit of its own and is
+# deliberately not looked at: it is the NVDA key for anyone using a screen reader
+# that way, so it is on all the time.
+SHIFT_STATE = 0x0001
+CONTROL_STATE = 0x0004
+ALT_STATE = 0x0008
+
+# Which letter does what. The key is the lowercased keysym, because the keyboard
+# reports a shifted letter in whichever case it likes: with Caps Lock on it is
+# the lower one, and on this machine it is the upper one.
+DESCRIBE_LETTERS = {"d": "window", "j": "forward", "k": "back"}
+
+# The last keypress each window ran, so a key bound both plainly and with Caps
+# Lock held is still one step where a platform runs both patterns
+_KEYS_LAST = weakref.WeakKeyDictionary()
+
+# Widgets carrying the marker, weak so a destroyed widget leaves nothing behind
+_MARKED = weakref.WeakSet()
+
+# Windows that have been read out already, and the after() id waiting to read them
+_DESCRIBE_PRINTED = weakref.WeakSet()
+_DESCRIBE_PENDING = {}
+
+# Windows with the marker bound to them, so stop_describe() can let them go
+_DESCRIBE_ROOTS = weakref.WeakSet()
+
+# One switch for the whole process: stop_describe() turns it off for good
+_DESCRIBE_ON = True
+
+# Where each window's walk has got to: its widgets and the one it last read
+_WALK = {}
+
+
+def _mark(widget):
+    """Mark a widget for the automatic description."""
+    if not _DESCRIBE_ON:
+        return
+    _MARKED.add(widget)
+    _arm_describe(widget)
+    _bind_describe_focus(widget)
+
+
+def _arm_describe(widget):
+    """Arrange for this widget's window to be read out when it opens."""
+    root = widget.winfo_toplevel()
+    _DESCRIBE_ROOTS.add(root)
+    _bind_describe_keys(root)
+    if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
+        return
+    if not getattr(root, "_uc_describe_bound", False):
+        root._uc_describe_bound = True
+        root._uc_describe_map_id = root.bind(
+            "<Map>", lambda event: _on_describe_map(root, event), add="+")
+    if root.winfo_ismapped():
+        # the window is already open: the map event has been and gone
+        _schedule_describe(root)
+
+
+def _on_describe_map(root, event):
+    if event.widget is root:
+        _schedule_describe(root)
+
+
+def _schedule_describe(root):
+    """Read the window out once it has settled, so the sizes in it are real."""
+    if root in _DESCRIBE_PRINTED or root in _DESCRIBE_PENDING:
+        return
+    try:
+        _DESCRIBE_PENDING[root] = root.after(
+            OPENING_DELAY_MS, lambda: _print_marked(root))
+    except tk.TclError:
+        pass
+
+
+def _print_marked(root):
+    """Read the window out in two phases: its shape first, then each widget in full.
+
+    Every widget in the window is read, whether or not it can take the keyboard: a
+    Label never gets focus, and it still belongs in the picture. The voice is
+    cancelled once, at the start, and the lines are then queued in order with
+    nothing cancelled in between, so none of them is lost. Any of the describe
+    keys cancels what is left of the run and does what that key says, so a big
+    window cannot talk at him for minutes.
+    """
+    _DESCRIBE_PENDING.pop(root, None)
+    if root in _DESCRIBE_PRINTED:
+        return
+    _DESCRIBE_PRINTED.add(root)
+    _take_focus(root)
+    try:
+        root.update_idletasks()
+    except tk.TclError:
+        return
+    widgets = [widget for widget in _widgets_in(root) if _alive(widget)]
+    lines, spoken = _opening_lines(root, widgets)
+    _read_out(lines, spoken)
+    _restart_walk(root)
+
+
+def _take_focus(root):
+    """Give the window the keyboard, so a script started from a console is heard.
+
+    A window launched from a terminal does not always get the keyboard: the
+    terminal keeps it, and the window then sits there answering no key at all.
+    Someone who cannot see cannot click the window to give it the keyboard, so a
+    window that carries the marker takes it when it opens. An application without
+    the marker is left alone.
+    """
+    try:
+        root.lift()
+        root.focus_force()
+    except tk.TclError:
+        return
+    if os.name != "nt":
+        return
+    # Windows keeps the keyboard with the front window, and a window started from
+    # a console is not it. Asking to be the front window for a moment is what
+    # hands the keyboard over; the request is dropped again straight away.
+    try:
+        root.attributes("-topmost", True)
+        root.after(200, lambda: _drop_topmost(root))
+    except tk.TclError:
+        pass
+
+
+def _drop_topmost(root):
+    """Let the window back into the ordinary stack, once it has the keyboard."""
+    try:
+        root.attributes("-topmost", False)
+        root.focus_force()
+    except tk.TclError:
+        pass
+
+
+def _opening_lines(window, widgets):
+    """The two phases of the opening run, and the widget each line is about.
+
+    Phase one is short: the window itself, then one line for each widget in layout
+    order, so the shape of the window arrives quickly. Phase two is the full
+    description of each widget, the same text the walk gives for it. `spoken` runs
+    parallel to the lines: the widget each line describes, or None for a line
+    about the window itself.
+    """
+    lines = [_window_sentence(window)]
+    spoken = [None]
+    for widget in widgets:
+        lines.append(_overview_sentence(window, widget))
+        spoken.append(widget)
+    lines.append(DETAIL_BRIDGE)
+    spoken.append(None)
+    for widget in widgets:
+        lines.append(_detail_sentence(window, widget))
+        spoken.append(widget)
+    return lines, spoken
+
+
+def _read_out(lines, spoken=()):
+    """Say these lines out loud, or print them when there is no voice to say them.
+
+    A widget whose line has just been queued is marked as read, so the keyboard
+    landing on it straight afterwards does not say the same thing again.
+    """
+    voice = _voice()
+    if voice is None:
+        for index, line in enumerate(lines):
+            if index:
+                print()
+            print(line)
+        return
+    voice.cancel()
+    now = time.monotonic()
+    for index, line in enumerate(lines):
+        widget = spoken[index] if index < len(spoken) else None
+        if widget is not None:
+            _SPOKEN_AT[widget] = now
+        voice.speak(line)
+
+
+def _widgets_in(window):
+    """Every widget inside a window, in layout order, the corner masks left out."""
+    try:
+        children = window.winfo_children()
+    except tk.TclError:
+        return
+    for child in children:
+        if _is_overlay(child):
+            continue
+        yield child
+        yield from _widgets_in(child)
+
+
+def _shown_text(widget):
+    """'reading "Save changes".', or "" when the widget shows no text of its own."""
+    text = ""
+    try:
+        if "text" in widget.keys():
+            text = str(widget.cget("text") or "")
+        elif widget.winfo_class() in ("Entry", "TEntry"):
+            text = str(widget.get() or "")
+    except (tk.TclError, AttributeError):
+        text = ""
+    text = text.split("\n")[0].strip()
+    if not text:
+        return ""
+    if len(text) > 60:
+        text = text[:57].rstrip() + "..."
+    # the quote closes on the text's own full stop when it has one
+    ending = "" if text.endswith((".", "!", "?")) else "."
+    return 'reading "%s"%s' % (text, ending)
+
+
+def _pixel_words(width, height):
+    """'480 by 320 pixels', and '480 by 1 pixel' where the height is a single pixel."""
+    return "%d by %d pixel%s" % (width, height, "" if height == 1 else "s")
+
+
+def _percent_words(part, whole):
+    """How much of the window one side of a widget takes, in words."""
+    if whole <= 0:
+        return "none of"
+    share = int(round(part * 100.0 / whole))
+    if share <= 0:
+        return "less than 1 percent of"
+    return "%d percent of" % share
+
+
+_POSITION_WORDS = {
+    ("top", "left"): "at the top left",
+    ("top", "centre"): "across the top",
+    ("top", "right"): "at the top right",
+    ("middle", "left"): "down the left side",
+    ("middle", "centre"): "in the middle",
+    ("middle", "right"): "down the right side",
+    ("bottom", "left"): "at the bottom left",
+    ("bottom", "centre"): "across the bottom",
+    ("bottom", "right"): "at the bottom right",
+}
+
+
+def _position_words(window, widget):
+    """Where a widget sits: top, middle or bottom, and left, centre or right."""
+    win_width = max(window.winfo_width(), 1)
+    win_height = max(window.winfo_height(), 1)
+    try:
+        left = widget.winfo_rootx() - window.winfo_rootx()
+        top = widget.winfo_rooty() - window.winfo_rooty()
+    except tk.TclError:
+        return "somewhere in the window"
+    across = left + widget.winfo_width() / 2.0
+    down = top + widget.winfo_height() / 2.0
+    side = ("left" if across < win_width / 3.0
+            else "right" if across > win_width * 2 / 3.0 else "centre")
+    band = ("top" if down < win_height / 3.0
+            else "bottom" if down > win_height * 2 / 3.0 else "middle")
+    return _POSITION_WORDS[(band, side)]
+
+
+def _share_clause(window, widget):
+    """How much of the window the widget takes, and where it sits, as a clause."""
+    return "it takes %s the window's width and %s its height, %s" % (
+        _percent_words(widget.winfo_width(), window.winfo_width()),
+        _percent_words(widget.winfo_height(), window.winfo_height()),
+        _position_words(window, widget))
+
+
+def _share_sentence(window, widget):
+    clause = _share_clause(window, widget)
+    return clause[:1].upper() + clause[1:] + "."
+
+
+def _overview_sentence(window, widget):
+    """One short line for the shape of the window: what the widget is, and where."""
+    words = _identity_words(widget)
+    if words.endswith("."):
+        words = words[:-1]
+    return "%s, %s." % (words, _position_words(window, widget))
+
+
+def _detail_sentence(window, widget):
+    """One widget in full, with its share of the window: the text the walk gives."""
+    return describe(widget) + " " + _share_sentence(window, widget)
+
+
+def _window_sentence(window):
+    """'The window "Monthly report", 480 by 320 pixels, holding 5 widgets.'"""
+    try:
+        title = str(window.title() or "").strip()
+    except (tk.TclError, AttributeError):
+        title = ""
+    sentence = "The window"
+    if title:
+        sentence += ' "%s"' % title
+    width, height = window.winfo_width(), window.winfo_height()
+    if width > 1 and height > 1:
+        sentence += ", %s" % _pixel_words(width, height)
+    count = len(list(_widgets_in(window)))
+    if count:
+        sentence += ", holding %d widget%s" % (count, "" if count == 1 else "s")
+    return sentence + "."
+
+
+def _place_sentence(window, widget):
+    """One widget in the window's picture: what it is, its size, its share, where."""
+    sentence = _identity_words(widget)
+    if sentence.endswith("."):
+        sentence = sentence[:-1]
+    sentence += ", %s, %s" % (
+        _pixel_words(widget.winfo_width(), widget.winfo_height()),
+        _share_clause(window, widget))
+    return sentence + "."
+
+
+def describe_window(window=None, lines=False):
+    """Describe a whole window: the window itself, then everything inside it.
+
+    Every widget comes in layout order with what it is, the text it shows, its own
+    size, how much of the window's width and height it takes, and where it sits.
+    With no window it takes the one the keyboard is in, or the default root.
+    `lines=True` gives one sentence per line instead of one paragraph.
+    """
+    if window is None:
+        window = _focus_window()
+    if window is None:
+        return [] if lines else ""
+    try:
+        window.update_idletasks()
+    except tk.TclError:
+        pass
+    parts = [_window_sentence(window)]
+    for widget in _widgets_in(window):
+        parts.append(_place_sentence(window, widget))
+    return parts if lines else " ".join(parts)
+
+
+def _focus_window():
+    """The window the keyboard is in, or the default root, or None."""
+    root = getattr(tk, "_default_root", None)
+    if root is None:
+        return None
+    try:
+        focused = root.focus_get()
+    except (tk.TclError, KeyError):
+        focused = None
+    return focused.winfo_toplevel() if focused is not None else root
+
+
+def _bind_describe_keys(root):
+    """Put one keypress handler on a window, for the window key and the walk."""
+    if getattr(root, "_uc_describe_key_id", None):
+        return
+    root._uc_describe_key_id = root.bind(
+        "<KeyPress>", lambda event: _on_describe_key(root, event), add="+")
+
+
+def _unbind_describe_keys(root):
+    funcid = getattr(root, "_uc_describe_key_id", None)
+    if funcid:
+        try:
+            root.unbind("<KeyPress>", funcid)
+        except tk.TclError:
+            pass
+    root._uc_describe_key_id = None
+    _WALK.pop(root, None)
+
+
+def _on_describe_key(root, event):
+    """Read a keypress in code: which key it was, and which modifiers came with it.
+
+    Nothing is left to Tk's own pattern matching. It treats Caps Lock as a
+    modifier of its own and the keyboard reports a shifted letter in whichever
+    case it likes, so the same physical keypress can fail to match the same
+    pattern on another machine. Here the keysym is lowercased and the two bits
+    that matter are looked at, and Caps Lock is not one of them.
+    """
+    keysym = (event.keysym or "").lower()
+    state = event.state
+    if keysym == "f8":
+        _run_key(root, "back" if state & SHIFT_STATE else "forward", event)
+        return
+    if not (state & CONTROL_STATE and state & SHIFT_STATE):
+        return
+    if state & ALT_STATE:
+        # AltGr arrives as Control and Alt together, and it is not this
+        return
+    action = DESCRIBE_LETTERS.get(keysym)
+    if action is not None:
+        _run_key(root, action, event)
+
+
+def _run_key(root, action, event):
+    """Run one describe action, once for each keypress that asks for it."""
+    serial = getattr(event, "serial", None)
+    if serial is not None and _KEYS_LAST.get(root) == serial:
+        return
+    _KEYS_LAST[root] = serial
+    if action == "window":
+        _read_window(root)
+    elif action == "forward":
+        _walk(root, 1)
+    else:
+        _walk(root, -1)
+
+
+def _read_window(root):
+    """Read the whole window out again, in the same two phases as the opening.
+
+    The shape of the window comes first and then each widget in full, exactly as
+    it does when the window opens, and the walk starts again from the top.
+    """
+    window = _focus_window() or root
+    widgets = [widget for widget in _widgets_in(window) if _alive(widget)]
+    lines, spoken = _opening_lines(window, widgets)
+    _read_out(lines, spoken)
+    _restart_walk(root)
+
+
+def _restart_walk(root):
+    """Start the walk again at the top of the window."""
+    window = _focus_window() or root
+    _WALK[root] = {"window": window, "widgets": list(_widgets_in(window)), "index": -1}
+
+
+def _walk(root, step):
+    """Read the next widget of the window out, or the one before it.
+
+    The list is fixed when the walk starts, so pressing the key again goes on
+    through the same widgets in the same order, and the real keyboard focus is
+    never moved.
+    """
+    state = _WALK.get(root)
+    if state is None:
+        window = _focus_window() or root
+        state = {"window": window, "widgets": list(_widgets_in(window)), "index": -1}
+        _WALK[root] = state
+    widgets = [widget for widget in state["widgets"] if _alive(widget)]
+    if not widgets:
+        return
+    state["widgets"] = widgets
+    if state["index"] < 0 and step < 0:
+        state["index"] = len(widgets) - 1
+    else:
+        state["index"] = (state["index"] + step) % len(widgets)
+    widget = widgets[state["index"]]
+    _read_out([_detail_sentence(state["window"], widget)], [widget])
+
+
+def _alive(widget):
+    try:
+        return bool(widget.winfo_exists())
+    except tk.TclError:
+        return False
+
+
+# --- speaking the descriptions ----------------------------------------------
+#
+# NVDA ships a controller client, nvdaControllerClient64.dll, which lets another
+# program make it talk. When it can be loaded, a description is spoken instead of
+# printed, and a marked widget says itself again when it takes keyboard focus, so
+# a window can be read by tabbing through it.
+#
+# No NVDA, no Windows, no DLL: that is an ordinary case, not an error. The
+# descriptions are printed instead, exactly as they were before speech existed.
+
+# How long a widget is left alone after it has been read out, so the opening run
+# and the focus that follows it do not say the same thing twice
+SPEECH_GUARD_SECONDS = 1.5
+
+_SPEECH_UNTRIED = object()
+
+# The voice, once found: a controller client, or None when there is no NVDA
+_SPEECH = _SPEECH_UNTRIED
+
+# On where a voice can be reached, off everywhere else, and off when he says so
+_SPEECH_ON = True
+
+# When each widget was last read out, so nothing is said twice in a row
+_SPOKEN_AT = weakref.WeakKeyDictionary()
+
+
+class _NVDAVoice:
+    """NVDA's own controller client, so a description is spoken and not printed."""
+
+    def __init__(self, dll):
+        self.dll = dll
+        self.dll.nvdaController_speakText.argtypes = [ctypes.c_wchar_p]
+        self.dll.nvdaController_speakText.restype = ctypes.c_long
+        self.dll.nvdaController_cancelSpeech.argtypes = []
+        self.dll.nvdaController_cancelSpeech.restype = ctypes.c_long
+        try:
+            self.dll.nvdaController_testIfRunning.argtypes = []
+            self.dll.nvdaController_testIfRunning.restype = ctypes.c_long
+            self._can_test = True
+        except AttributeError:
+            # an older client without the check: trust it and try to speak
+            self._can_test = False
+
+    def running(self):
+        """True while NVDA itself is up, so a closed NVDA is not a silent window."""
+        if not self._can_test:
+            return True
+        try:
+            return self.dll.nvdaController_testIfRunning() == 0
+        except Exception:  # noqa: BLE001
+            return False
+
+    def speak(self, text):
+        try:
+            self.dll.nvdaController_speakText(text)
+        except Exception:  # noqa: BLE001 - a voice that fails must not stop the app
+            pass
+
+    def cancel(self):
+        try:
+            self.dll.nvdaController_cancelSpeech()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _nvda_dirs():
+    """Where NVDA may be installed, most likely first."""
+    dirs = []
+    configured = os.environ.get("NVDA_PATH")
+    if configured:
+        dirs.append(configured)
+    if os.name != "nt":
+        return dirs
+    try:
+        import winreg
+    except ImportError:
+        winreg = None
+    if winreg is not None:
+        path_key = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\nvda.exe")
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, path_key) as handle:
+                    exe = winreg.QueryValue(handle, None)
+            except OSError:
+                continue
+            if exe:
+                dirs.append(os.path.dirname(exe))
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            dirs.append(os.path.join(base, "NVDA"))
+    seen, ordered = set(), []
+    for directory in dirs:
+        key = os.path.normcase(os.path.abspath(directory))
+        if key not in seen:
+            seen.add(key)
+            ordered.append(directory)
+    return ordered
+
+
+def _nvda_client():
+    """NVDA's controller client, or None when there is no NVDA to speak to."""
+    global _SPEECH
+    if _SPEECH is not _SPEECH_UNTRIED:
+        return _SPEECH
+    _SPEECH = None
+    if os.name == "nt":
+        bits = 64 if ctypes.sizeof(ctypes.c_void_p) == 8 else 32
+        name = "nvdaControllerClient%d.dll" % bits
+        for directory in _nvda_dirs():
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                _SPEECH = _NVDAVoice(ctypes.WinDLL(path))
+            except Exception:  # noqa: BLE001 - a DLL that will not load is no voice
+                _SPEECH = None
+            if _SPEECH is not None:
+                break
+    return _SPEECH
+
+
+def _voice():
+    """The voice to speak with, or None when speech is off or there is no NVDA.
+
+    A controller client that loads while NVDA itself is not running cannot say
+    anything, so that counts as no voice: the descriptions are printed instead.
+    """
+    if not _SPEECH_ON:
+        return None
+    client = _nvda_client()
+    if client is None or not client.running():
+        return None
+    return client
+
+
+def _say(widget, text, interrupt=False):
+    """Say one widget's description. False means there is no voice to say it with."""
+    voice = _voice()
+    if voice is None:
+        return False
+    now = time.monotonic()
+    spoken_at = _SPOKEN_AT.get(widget)
+    if spoken_at is not None and now - spoken_at < SPEECH_GUARD_SECONDS:
+        return True
+    if interrupt:
+        voice.cancel()
+    voice.speak(text)
+    _SPOKEN_AT[widget] = now
+    return True
+
+
+def _bind_describe_focus(widget):
+    """Let a marked widget say itself again when it takes the keyboard."""
+    if getattr(widget, "_uc_describe_focus_id", None):
+        return
+    widget._uc_describe_focus_id = widget.bind(
+        "<FocusIn>", lambda _event: _speak_on_focus(widget), add="+")
+
+
+def _unbind_describe_focus(widget):
+    funcid = getattr(widget, "_uc_describe_focus_id", None)
+    if not funcid:
+        return
+    try:
+        widget.unbind("<FocusIn>", funcid)
+    except tk.TclError:
+        pass
+    widget._uc_describe_focus_id = None
+
+
+def _speak_on_focus(widget):
+    """Speak a marked widget as the keyboard reaches it."""
+    if widget not in _MARKED:
+        return
+    # Tk sends FocusIn to the parents too, so ask who really holds the keyboard
+    if not _has_focus(widget):
+        return
+    _say(widget, describe(widget), interrupt=True)
+
+
+def describe_speech(on=None):
+    """Turn speaking the descriptions on or off, and report which it is.
+
+    With no argument it says whether a description will be spoken. With False it
+    goes quiet, and the descriptions are printed instead; with True it speaks
+    again. Speech is on by default wherever NVDA can be reached, and there is
+    nothing to turn on where it cannot.
+    """
+    global _SPEECH_ON
+    if on is None:
+        return _voice() is not None
+    _SPEECH_ON = bool(on)
+    if not _SPEECH_ON:
+        voice = _nvda_client()
+        if voice is not None:
+            voice.cancel()
+    return _SPEECH_ON
+
+
+def stop_describe():
+    """Undo the describe marker: take it off every widget and stop the reading.
+
+    After this the application behaves as if the word had never been written in
+    a class string: nothing is read out, no key is bound, and no widget carries
+    the marker.
+    """
+    global _DESCRIBE_ON
+    _DESCRIBE_ON = False
+    for widget in list(_MARKED):
+        _unmark(widget)
+    for root, after_id in list(_DESCRIBE_PENDING.items()):
+        try:
+            root.after_cancel(after_id)
+        except tk.TclError:
+            pass
+        _DESCRIBE_PENDING.pop(root, None)
+    for root in list(_DESCRIBE_ROOTS):
+        _DESCRIBE_ROOTS.discard(root)
+        _DESCRIBE_PRINTED.discard(root)
+        _unbind_describe(root)
+        _unbind_describe_keys(root)
+    voice = _nvda_client()
+    if voice is not None:
+        # a run that is still being spoken is cut, so nothing is left talking
+        voice.cancel()
+
+
+def _unbind_describe(root):
+    funcid = getattr(root, "_uc_describe_map_id", None)
+    if funcid:
+        try:
+            root.unbind("<Map>", funcid)
+        except tk.TclError:
+            pass
+        root._uc_describe_map_id = None
+    root._uc_describe_bound = False
+
+
+def _unmark(widget):
+    """Take the marker off one widget, out of its style and its class string."""
+    _MARKED.discard(widget)
+    _unbind_describe_focus(widget)
+    record = getattr(widget, "_uc_record", None)
+    if not record:
+        return
+    if "describe" in record["style"]:
+        record["style"] = {key: value for key, value in record["style"].items()
+                           if key != "describe"}
+    record["classes"] = " ".join(part for part in record["classes"].split()
+                                 if part != "describe")
+
+
+# The name he asked for first, and the one he also wanted to work
+undescribe = stop_describe
 
 
 # Font tuple for Tk; a negative size means pixels
@@ -2184,21 +3543,7 @@ def _tk_configure(widget, style, reset=False):
 
 def _apply_tk(widget, style, reset=False):
     _tk_configure(widget, style, reset)
-    hover = style.get("states", {}).get("hover")
-    if hover:
-        hover_style = _merge(style, hover)
-
-        def enter():
-            _tk_configure(widget, hover_style)
-            _apply_round(widget, hover_style)
-
-        def leave():
-            _tk_configure(widget, style)
-            _apply_round(widget, style)
-
-        _bind_hover(widget, enter, leave)
-    else:
-        _clear_hover(widget)
+    _bind_states(widget, style)
 
 
 # ttk widgets: swap between two cached styles on hover
@@ -2235,22 +3580,7 @@ def _apply_ttk(widget, style, reset=False):
             pass
         widget._uc_font_before = None
 
-    hover = style.get("states", {}).get("hover")
-    if hover:
-        hover_style = _merge(style, hover)
-        hover_name = _ttk_style(widget, hover_style, variant="h")
-
-        def enter():
-            widget.configure(style=hover_name)
-            _apply_round(widget, hover_style)
-
-        def leave():
-            widget.configure(style=base_name)
-            _apply_round(widget, style)
-
-        _bind_hover(widget, enter, leave)
-    else:
-        _clear_hover(widget)
+    _bind_states(widget, style)
 
 
 # Hover bindings, added without dropping the caller's own ones
@@ -2311,15 +3641,15 @@ def _ttk_base(widget):
 
 
 # Build a ttk style once per unique look, named by a hash of that look
-def _ttk_style(widget, style, variant=""):
+def _ttk_style(widget, style, variant="", states=None):
     global STYLE_BUILD_COUNT
     root = widget.winfo_toplevel()
     cache = root.__dict__.setdefault("_uc_style_cache", {})
 
-    states = style.get("states", {})
-    payload = {"base": {k: v for k, v in style.items() if k != "states"}}
-    if variant == "":
-        payload["disabled"] = states.get("disabled")
+    if states is None:
+        states = style.get("states") or {}
+    payload = {"base": {k: v for k, v in style.items() if k != "states"},
+               "disabled": states.get("disabled")}
     digest = hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:8]
     name = f"UC{variant}{digest}.{_ttk_base(widget)}"
     if name in cache:
@@ -2356,8 +3686,8 @@ def _ttk_style(widget, style, variant=""):
     ttk_style.configure(name, **opts)
 
     # Overwrite the state map inherited from the theme's own TButton
-    disabled = states.get("disabled", {}) if variant == "" else {}
-    pressed = states.get("hover", {}).get("bg", bg) if variant == "" else bg
+    disabled = states.get("disabled") or {}
+    pressed = (states.get("hover") or {}).get("bg", bg)
     if bg:
         ttk_style.map(name, background=[("disabled", disabled.get("bg", bg)),
                                         ("pressed", pressed),
