@@ -493,7 +493,7 @@ And some classes work only where Tk has something to hang them on:
 
 ## Status
 
-tkwind is at 0.1.5 and is still being worked on. More of the Tailwind utility set is added
+tkwind is at 0.2.0 and is still being worked on. More of the Tailwind utility set is added
 over time, working towards covering all of it.
 
 ## Licence

@@ -3,9 +3,13 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
-## Unreleased
+## 0.2.0
 
-### Added
+Describe, and the spacing family, in one release. The spacing classes were on PyPI for a
+day as 0.1.5; 0.2.0 is the release that carries them together with describe, so this is
+the one to install.
+
+### Describe
 
 - **The `describe` marker**: the word in a class string, `uc.apply(save, "bg-blue-600 describe")`,
   marks a widget, and when the window opens the window is read out in two phases: its shape first
@@ -51,30 +55,10 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   and focus stack, with hover on top. Tk sends a focus event to a widget's parents as well, so a
   container only lights up when it is the widget holding the focus.
 
-### Fixed
+### Spacing
 
-- The opening run lost the first widgets: it queued the descriptions behind NVDA's own
-  announcement of the new window, so the opening ones were cut off. It now waits for the window to
-  settle, cancels once, and queues the lines in order with nothing cancelled in between.
-- The opening run only ever read the widgets that carried the marker, so a window's other widgets
-  never arrived unless the keyboard happened to reach them. It now reads the whole window, the
-  shape first and then every widget in full, and a widget that cannot take the keyboard, such as a
-  Label, is in it like any other.
-- **Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K did nothing while Caps Lock was on.** Tk counts
-  Caps Lock as a modifier of its own, and the keyboard reports a shifted letter in whichever case
-  it likes, so the key patterns did not match. The keys are read in code now: one handler on the
-  window lowercases the key it was, checks the Control and Shift bits, and ignores Caps Lock and
-  everything else, so nothing depends on how Tk spells the modifiers. One keypress is still one
-  step, and a plain letter still types.
-- A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a widget that
-  was both hovered and disabled lost them. Both variants carry them now.
-
-## 0.1.5
-
-The spacing family, so a class string can lay a page out without hand-written numbers in
-`pack()` and `grid()`.
-
-### Added
+Margins, auto margins, `space-x-*` / `space-y-*` and `gap-*` outside a flex container, so a
+class string can lay a page out without hand-written numbers in `pack()` and `grid()`.
 
 - **Margins**: `m-*`, `mx-*`, `my-*`, `mt-*`, `mr-*`, `mb-*`, `ml-*` on the full spacing
   scale, plus the bracket form (`m-[13]`, `mt-[1.5rem]`). A margin is `padx` / `pady` on
@@ -99,6 +83,21 @@ The spacing family, so a class string can lay a page out without hand-written nu
 
 ### Fixed
 
+- The opening run lost the first widgets: it queued the descriptions behind NVDA's own
+  announcement of the new window, so the opening ones were cut off. It now waits for the window to
+  settle, cancels once, and queues the lines in order with nothing cancelled in between.
+- The opening run only ever read the widgets that carried the marker, so a window's other widgets
+  never arrived unless the keyboard happened to reach them. It now reads the whole window, the
+  shape first and then every widget in full, and a widget that cannot take the keyboard, such as a
+  Label, is in it like any other.
+- **Ctrl+Shift+D, Ctrl+Shift+J and Ctrl+Shift+K did nothing while Caps Lock was on.** Tk counts
+  Caps Lock as a modifier of its own, and the keyboard reports a shifted letter in whichever case
+  it likes, so the key patterns did not match. The keys are read in code now: one handler on the
+  window lowercases the key it was, checks the Control and Shift bits, and ignores Caps Lock and
+  everything else, so nothing depends on how Tk spells the modifiers. One keypress is still one
+  step, and a plain letter still types.
+- A `hover-*` on a `ttk` widget built its style without the `disabled-*` colours, so a widget that
+  was both hovered and disabled lost them. Both variants carry them now.
 - `truncate` raised `unknown option "-text"` on any widget that has no text of its
   own: a Frame, a Canvas, a Listbox, a Text, a Toplevel, a `ttk.Frame`, a
   `ttk.Treeview`, a `ttk.Notebook`. It is now skipped on those, the way `w-*` is

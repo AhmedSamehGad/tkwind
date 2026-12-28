@@ -28,7 +28,7 @@ from tkinter import ttk
 from tkinter import font as tkfont
 
 # Keep in step with pyproject.toml when the version changes
-__version__ = "0.1.5"
+__version__ = "0.2.0"
 
 # Theme: Tailwind v3.4 defaults, all values in pixels (1rem = 16px)
 THEME = {
