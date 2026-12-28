@@ -481,6 +481,87 @@ print call in it at all:
 python describe_simple.py
 ```
 
+## Auditing a window
+
+`uc.audit(window)` looks at every widget in a window and says what is wrong with it. It does not
+stop at what is wrong: every finding comes with the class string that puts it right, ready to
+paste into the widget's own class string.
+
+```python
+import tkwind as uc
+
+uc.audit(window)
+```
+
+Each finding is three lines, so one can be heard once and acted on: what is wrong, why it
+matters, and the class to write instead. This is a real run over a card with a heading, a hint, a
+small button and a Continue button:
+
+```
+A label reading "Use the email you signed up with": its text is slate-400 on white, 2.6 to 1.
+WCAG AA asks for 4.5 to 1 at this text size, so the letters are hard to make out.
+Replace fg-slate-400 with fg-slate-500.
+```
+
+The findings come back as data too, one dictionary each, with the widget's path, the three lines,
+the class to paste, the class it replaces, and the numbers it was measured from:
+
+```python
+for finding in uc.audit(window, out=False):
+    print(finding["widget"], finding["kind"], finding["classes"])
+```
+
+```python
+{'widget': '.!frame.!label2', 'kind': 'contrast',
+ 'problem': 'A label reading "Use the email you signed up with": its text is slate-400 on white, 2.6 to 1.',
+ 'why': 'WCAG AA asks for 4.5 to 1 at this text size, so the letters are hard to make out.',
+ 'fix': 'Replace fg-slate-400 with fg-slate-500.',
+ 'classes': 'fg-slate-500', 'replaces': 'fg-slate-400',
+ 'measured': {'ratio': 2.56, 'required': 4.5, 'text_colour': '#94a3b8',
+              'background': '#ffffff', 'fix_ratio': 4.76, 'text_size_px': 14}}
+```
+
+Nothing here needs a screen reader to be installed: it measures the colours and sizes Tk actually
+painted. The last line of a run counts what was found, and a window with nothing wrong says
+`No problems found.`
+
+### What it checks
+
+- **Contrast between text and its background**, from the colours actually painted, against WCAG
+  AA: 4.5 to 1 for ordinary text, and 3 to 1 for large text, which is 24 pixels or more, or 18.67
+  pixels or more when bold. The fix is the nearest theme colour that reaches the ratio, so it is
+  the smallest change that works rather than a jump to black.
+- **The size of anything clickable**, against the 24 by 24 pixel minimum in WCAG 2.2 AA (Target
+  Size). The fix is a padding class worked out from the padding the widget already has, because a
+  Tk button starts with padding of its own and a smaller class would shrink it instead of growing
+  it.
+- **A widget that takes the keyboard and shows nothing when it does.** Tk's own highlight ring
+  counts as something, so only a widget with that ring switched off, or a rounded widget whose
+  corners replaced it, is reported. The fix is a focus class that draws a two pixel edge in
+  blue-600.
+- **Text smaller than 12 pixels**, the smallest size the theme itself offers. No WCAG rule sets a
+  minimum text size, so this floor is our own and is a comfort floor, not a conformance one.
+
+Every fix named is a class tkwind has, and the tests apply each one and measure the result: the
+suggested colour is checked to reach the ratio the finding named, and the suggested padding to
+reach the minimum size.
+
+### What it does not check
+
+- **A colour used as the only way to carry a meaning.** tkwind knows colours, not what they mean,
+  and a red label is not always an error. Guessing here would report problems that are not there.
+- **ttk widgets and focus.** A ttk widget draws a focus indicator of its own, out of the theme,
+  and tkwind cannot measure it, so ttk widgets are not judged for focus at all.
+- **Text widgets and focus.** An Entry or a Text shows a caret when it holds the keyboard, which
+  is a visible indication, so those are not judged either.
+- **Text on a transparent background**, because what shows through cannot be known from the
+  widget.
+- **The spacing exception in the target size rule**, and the other exceptions WCAG allows for
+  inline or essential targets. Only the measured size is compared.
+- **Whether a screen reader can name a widget.** A text field with no label beside it is a real
+  problem, and it is not one that can be seen in a colour or a size.
+
+## The demo window
 ## The demo window
 
 One command opens a window that shows every class family at once:

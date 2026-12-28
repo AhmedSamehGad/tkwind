@@ -9,7 +9,8 @@ antialiased images when Pillow is installed and as Canvas items when it is not.
 See README.md for the full explanation.
 
 describe(widget) says what a widget looks like in words, so a screen reader can
-read a window back to the person who built it.
+read a window back to the person who built it. audit(window) says what is wrong
+with a window and what class string puts it right.
 """
 
 from __future__ import annotations
@@ -3624,6 +3625,615 @@ def _unmark(widget):
 
 # The name he asked for first, and the one he also wanted to work
 undescribe = stop_describe
+
+
+# --- audit: what is wrong, and what to write instead ------------------------
+#
+# A finding is three lines said once: what is wrong, why it matters, and the
+# class string that puts it right. Nothing is reported that cannot be measured
+# from what tkwind knows, and every fix named is a class tkwind has, picked by
+# measuring the numbers it would produce.
+
+# WCAG AA: 4.5 to 1 for ordinary text, 3 to 1 for large text. Large text is 18
+# point, which is 24 pixels at the 96 dpi these numbers are quoted at, or 14
+# point bold, which is 18.67 pixels.
+AA_TEXT = 4.5
+AA_LARGE_TEXT = 3.0
+LARGE_TEXT_PX = 24
+LARGE_BOLD_PX = 18.67
+
+# WCAG 2.2 AA, Target Size (Minimum): 24 by 24 pixels
+TARGET_SIZE_PX = 24
+
+# Not a WCAG number: no rule sets a smallest text size. This is a floor of our
+# own, the smallest size the theme itself offers (text-xs), so it only catches
+# text set with an arbitrary value or by the application's own font.
+TEXT_FLOOR_PX = 12
+
+# What a focus fix adds: a two pixel edge in blue-600, drawn by the corner masks
+# on a rounded widget and by Tk's own highlight ring on a square one
+FOCUS_FIX_CLASSES = "focus:border-2 focus:border-blue-600"
+
+# Widgets a pointer or a finger is meant to hit
+_CLICKABLE_CLASSES = frozenset({
+    "Button", "Checkbutton", "Radiobutton", "Menubutton",
+    "TButton", "TCheckbutton", "TRadiobutton", "TMenubutton",
+})
+
+# Widgets that paint text of their own, so text colour and text size matter
+_TEXT_SHOWING_CLASSES = frozenset({
+    "Label", "Button", "Checkbutton", "Radiobutton", "Menubutton", "Message",
+    "Entry", "Text", "Listbox", "Spinbox",
+    "TLabel", "TButton", "TCheckbutton", "TRadiobutton", "TMenubutton",
+    "TEntry", "TCombobox", "TSpinbox",
+})
+
+# Tk's own keyboard order, for a widget whose takefocus option is left empty
+_FOCUSABLE_CLASSES = frozenset({
+    "Button", "Checkbutton", "Entry", "Listbox", "Menubutton", "Radiobutton",
+    "Scale", "Scrollbar", "Text", "Spinbox",
+})
+
+# Where "nothing changes when it takes the keyboard" is a real finding: classic
+# widgets that do not show a caret or a selection. ttk widgets draw a focus
+# indicator of their own that tkwind cannot measure, and an Entry shows a caret,
+# so neither is judged here.
+_FOCUS_CHECKED_CLASSES = frozenset({
+    "Button", "Checkbutton", "Radiobutton", "Menubutton",
+})
+
+# What a focus rule has to change to be seen at all
+_FOCUS_VISIBLE_KEYS = frozenset({
+    "bg", "fg", "border_color", "border_width", "ring_width", "ring_color",
+    "rounded", "underline", "relief", "font_size", "font_weight",
+})
+
+_KIND_WORDS = {
+    "contrast": "contrast",
+    "text-size": "text size",
+    "target-size": "target size",
+    "focus": "focus",
+}
+
+
+def contrast_ratio(one, two):
+    """The WCAG contrast ratio between two colours, from 1 to 21.
+
+    Both are anything the theme or Tk knows: "slate-700", "#334155", "white".
+    """
+    first = _luminance(_theme_hex(one))
+    second = _luminance(_theme_hex(two))
+    if first is None or second is None:
+        raise ValueError("contrast_ratio needs two colours it can read")
+    high, low = max(first, second), min(first, second)
+    return (high + 0.05) / (low + 0.05)
+
+
+def audit(window=None, out=True):
+    """Check a window for accessibility problems and say how to fix each one.
+
+    Every finding is three lines, so it can be heard once and acted on: what is
+    wrong, why it matters, and the class string that puts it right, which is
+    ready to paste into the widget's own class string. `out=True` prints them;
+    the findings are returned as a list of dictionaries either way, one per
+    finding, with the widget's path, the three lines, the class to paste and the
+    numbers it was measured from.
+
+    A window is the usual argument; a widget works too, and then it is checked
+    along with everything inside it.
+
+    Only what tkwind can measure is checked: the contrast of text against the
+    background actually painted, the size of anything clickable, a focusable
+    widget with nothing to show when it takes the keyboard, and text smaller
+    than the theme's own smallest size. A colour used as the only way to carry a
+    meaning is not checked, because tkwind knows colours and not what they mean.
+    """
+    if window is None:
+        window = _focus_window()
+    if window is None:
+        if out:
+            print("There is no window to audit.")
+        return []
+    try:
+        window.update_idletasks()
+    except tk.TclError:
+        return []
+    top = window.winfo_toplevel()
+    widgets = list(_widgets_in(window))
+    if window is not top:
+        # a widget was handed over rather than a window: check it as well as
+        # everything inside it
+        widgets.insert(0, window)
+    findings = []
+    for widget in widgets:
+        if not _alive(widget):
+            continue
+        findings.extend(_audit_widget(top, widget))
+    if out:
+        _print_findings(findings)
+    return findings
+
+
+def _audit_widget(window, widget):
+    """Every finding one widget has, in the order a person reads them."""
+    style = getattr(widget, "_uc_resolved", None) or {}
+    checks = (_contrast_finding, _text_size_finding, _target_finding,
+              _focus_finding)
+    found = []
+    for check in checks:
+        try:
+            finding = check(window, widget, style)
+        except tk.TclError:
+            # a widget destroyed while the window is being walked
+            return found
+        if finding:
+            found.append(finding)
+    return found
+
+
+def _finding(window, widget, kind, problem, why, fix, classes, replaces=None,
+             measured=None):
+    return {"widget": str(widget), "kind": kind, "problem": problem, "why": why,
+            "fix": fix, "classes": classes, "replaces": replaces,
+            "measured": measured or {}}
+
+
+def _audit_name(window, widget):
+    """A button reading "Save", plus where it is when it shows no text."""
+    words = _identity_words(widget)
+    if not _shown_text(widget):
+        words += ", " + _position_words(window, widget)
+    elif words.endswith('".'):
+        # the full stop _shown_text adds after the closing quote, which a colon
+        # in front of "its text is" would only double up
+        words = words[:-1]
+    return words
+
+
+# --- the four checks --------------------------------------------------------
+
+def _contrast_finding(window, widget, style):
+    if widget.winfo_class() not in _TEXT_SHOWING_CLASSES:
+        return None
+    if style.get("bg") == "transparent":
+        # what shows through is not knowable from the widget itself
+        return None
+    text = _painted_colour(widget, style, "fg")
+    behind = _painted_colour(widget, style, "bg")
+    if text is None or behind is None:
+        return None
+    size, bold = _text_metrics(widget, style)
+    required = AA_TEXT
+    if size is not None and (size >= LARGE_TEXT_PX
+                             or (bold and size >= LARGE_BOLD_PX)):
+        required = AA_LARGE_TEXT
+    ratio = contrast_ratio(text, behind)
+    if ratio + 1e-9 >= required:
+        return None
+    classes, chosen, improved = _best_foreground(text, behind, required)
+    if classes is None:
+        return None
+    named = _colour_class(text)
+    replace = "fg-" + named if named else _class_in_use(
+        widget, "fg-", lambda token: _color(token[3:]) == text)
+    problem = "%s: its text is %s on %s, %s to 1." % (
+        _audit_name(window, widget), _colour_name(text), _colour_name(behind),
+        _ratio_words(ratio))
+    why = ("WCAG AA asks for %s to 1 at this text size, so the letters are "
+           "hard to make out." % _ratio_words(required))
+    fix = ("Replace %s with %s." % (replace, classes) if replace
+           else "Add %s." % classes)
+    return _finding(window, widget, "contrast", problem, why, fix, classes,
+                    replaces=replace,
+                    measured={"ratio": round(ratio, 2),
+                              "required": required,
+                              "text_colour": text,
+                              "background": behind,
+                              "fix_colour": chosen,
+                              "fix_ratio": round(improved, 2),
+                              "text_size_px": size})
+
+
+def _text_size_finding(window, widget, style):
+    if widget.winfo_class() not in _TEXT_SHOWING_CLASSES:
+        return None
+    size, _bold = _text_metrics(widget, style)
+    if size is None or size >= TEXT_FLOOR_PX:
+        return None
+    current = _class_in_use(
+        widget, "text-",
+        lambda token: (_utility(token) or {}).get("font_size") == size)
+    if current is None:
+        current = _size_class(size)
+    classes = "text-xs"
+    problem = "%s: its text is %d pixels tall, under the %d pixel floor." % (
+        _audit_name(window, widget), size, TEXT_FLOOR_PX)
+    why = ("Text that small is hard to read, especially for someone with low "
+           "vision.")
+    fix = ("Replace %s with %s." % (current, classes) if current
+           else "Add %s." % classes)
+    return _finding(window, widget, "text-size", problem, why, fix, classes,
+                    replaces=current, measured={"text_size_px": size,
+                                                "floor_px": TEXT_FLOOR_PX})
+
+
+def _target_finding(window, widget, style):
+    if widget.winfo_class() not in _CLICKABLE_CLASSES:
+        return None
+    size = _placed_size(widget)
+    if size is None:
+        return None
+    width, height = size
+    if width >= TARGET_SIZE_PX and height >= TARGET_SIZE_PX:
+        return None
+    classes = _padding_fix(widget, width, height)
+    if not classes:
+        return None
+    problem = "%s: it is %d by %d pixels, under the %d by %d minimum." % (
+        _audit_name(window, widget), width, height, TARGET_SIZE_PX,
+        TARGET_SIZE_PX)
+    why = ("A target that small is hard to hit with a mouse or a finger, and "
+           "WCAG AA asks for %d by %d pixels." % (TARGET_SIZE_PX, TARGET_SIZE_PX))
+    return _finding(window, widget, "target-size", problem, why,
+                    "Add %s." % classes, classes,
+                    measured={"width": width, "height": height,
+                              "minimum": TARGET_SIZE_PX})
+
+
+def _focus_finding(window, widget, style):
+    if isinstance(widget, ttk.Widget):
+        return None
+    if widget.winfo_class() not in _FOCUS_CHECKED_CLASSES:
+        return None
+    if not _takes_focus(widget):
+        return None
+    if _focus_changes_something(style) or _tk_focus_ring(widget):
+        return None
+    classes = _focus_fix(style)
+    problem = ("%s: nothing about it changes when it takes the keyboard." %
+               _audit_name(window, widget))
+    why = ("Someone moving through the window with the keyboard cannot see "
+           "where they are, and WCAG AA asks for a visible focus indicator.")
+    return _finding(window, widget, "focus", problem, why,
+                    "Add %s." % classes, classes, measured={"focus_ring": 0})
+
+
+def _focus_fix(style):
+    """The classes to suggest: the ring back where it was switched off, an edge
+    everywhere else, which a rounded widget draws as part of its own shape."""
+    if style.get("ring_width") is not None and not style.get("rounded"):
+        return "focus:ring-2 focus:ring-blue-600"
+    return FOCUS_FIX_CLASSES
+
+
+# --- measuring what is painted ----------------------------------------------
+
+def _painted_colour(widget, style, key):
+    """The colour a widget actually paints, as #rrggbb, or None when unknown."""
+    option = "foreground" if key == "fg" else "background"
+    for candidate in (style.get(key), _cget(widget, option),
+                      _theme_option(widget, option)):
+        hexv = _hex_of(widget, candidate)
+        if hexv:
+            return hexv
+    return None
+
+
+def _cget(widget, option):
+    try:
+        return widget.cget(option)
+    except (tk.TclError, AttributeError):
+        return None
+
+
+def _theme_option(widget, option):
+    """A colour a ttk theme supplies for this widget, or None."""
+    if not isinstance(widget, ttk.Widget):
+        return None
+    try:
+        style = ttk.Style(widget)
+        name = widget.cget("style") or widget.winfo_class()
+        value = style.lookup(name, option) or style.lookup(widget.winfo_class(),
+                                                           option)
+    except tk.TclError:
+        return None
+    return value or None
+
+
+def _hex_of(widget, colour):
+    if not _paintable(colour):
+        return None
+    text = str(_rgb(widget, colour)).lower()
+    return text if _hex_channels(text) else None
+
+
+def _hex_channels(hexv):
+    text = str(hexv or "").strip().lower()
+    if len(text) == 4 and text.startswith("#"):
+        text = "#" + "".join(letter * 2 for letter in text[1:])
+    if len(text) != 7 or not text.startswith("#"):
+        return None
+    try:
+        return tuple(int(text[start:start + 2], 16) for start in (1, 3, 5))
+    except ValueError:
+        return None
+
+
+def _theme_hex(colour):
+    text = str(colour or "").strip()
+    if text.startswith("#"):
+        return text.lower() if _hex_channels(text) else None
+    named = _color(text)
+    return named if named and named.startswith("#") else None
+
+
+def _luminance(hexv):
+    channels = _hex_channels(hexv)
+    if channels is None:
+        return None
+    def linear(value):
+        value = value / 255.0
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+    red, green, blue = (linear(value) for value in channels)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _colour_class(hexv):
+    """The theme's name for a colour, "slate-400", or None for one that is not."""
+    entry = _colour_index().get(str(hexv).lower())
+    return entry[0] if entry else None
+
+
+def _colour_name(hexv):
+    """'slate-400' for a colour in the theme, words for one that is not."""
+    return _colour_class(hexv) or _words_for_hex(hexv) or str(hexv)
+
+
+def _class_in_use(widget, prefix, matches):
+    """A class the widget already carries that matches, for naming it back."""
+    record = getattr(widget, "_uc_record", None) or {}
+    for token in (record.get("classes") or "").split():
+        if not token.startswith(prefix):
+            continue
+        if matches(token):
+            return token
+    return None
+
+
+def _ratio_words(ratio):
+    return ("%.1f" % ratio).rstrip("0").rstrip(".")
+
+
+def _foreground_choices():
+    """Every colour a fg- class can name, as (class suffix, #rrggbb)."""
+    for family, value in THEME["colors"].items():
+        if isinstance(value, dict):
+            for shade in sorted(value):
+                yield "%s-%s" % (family, shade), value[shade]
+        elif isinstance(value, str) and value.startswith("#"):
+            yield family, value
+
+
+def _colour_distance(one, two):
+    first, second = _hex_channels(one), _hex_channels(two)
+    return sum((a - b) ** 2 for a, b in zip(first, second)) ** 0.5
+
+
+def _best_foreground(text, behind, required):
+    """The closest theme colour that reaches the required ratio on this background."""
+    best = None
+    for name, hexv in _foreground_choices():
+        if contrast_ratio(hexv, behind) + 1e-9 < required:
+            continue
+        distance = _colour_distance(text, hexv)
+        if best is None or distance < best[0]:
+            best = (distance, "fg-" + name, hexv)
+    if best is None:
+        return None, None, None
+    return best[1], best[2], contrast_ratio(best[2], behind)
+
+
+# --- text size, in the pixels it is drawn at --------------------------------
+
+def _text_metrics(widget, style):
+    """(pixel size, bold) of the text a widget draws, or (None, False)."""
+    size = style.get("font_size")
+    bold = style.get("font_weight") == "bold"
+    if size is None:
+        font = _widget_font(widget)
+        if font is not None:
+            try:
+                actual = font.actual()
+            except tk.TclError:
+                actual = {}
+            raw = actual.get("size")
+            if raw:
+                if raw < 0:
+                    size = -raw
+                else:
+                    size = int(round(raw * _tk_scaling(widget)))
+            bold = bold or actual.get("weight") == "bold"
+    return (int(size) if size else None, bold)
+
+
+def _widget_font(widget):
+    """The font a widget draws its text with, or None when it cannot be found."""
+    try:
+        name = widget.cget("font")
+    except (tk.TclError, AttributeError):
+        name = None
+    if not name and isinstance(widget, ttk.Widget):
+        name = _theme_option(widget, "font")
+    try:
+        if name:
+            return tkfont.Font(root=widget, font=name)
+        return tkfont.nametofont("TkDefaultFont", root=widget)
+    except (tk.TclError, ValueError):
+        return None
+
+
+def _tk_scaling(widget):
+    try:
+        return float(widget.tk.call("tk", "scaling"))
+    except tk.TclError:
+        return 1.3333
+
+
+def _size_class(size):
+    """"text-[10]" for a size set out of the theme, "text-xs" for one in it."""
+    for name, value in THEME["font_sizes"].items():
+        if int(value) == int(size):
+            return "text-" + name
+    return "text-[%d]" % int(size)
+
+
+# --- sizes and padding ------------------------------------------------------
+
+def _placed_size(widget):
+    """A widget's size in pixels, falling back to what it asks for before mapping."""
+    try:
+        width, height = widget.winfo_width(), widget.winfo_height()
+        if width <= 1 or height <= 1:
+            width, height = widget.winfo_reqwidth(), widget.winfo_reqheight()
+    except tk.TclError:
+        return None
+    return int(width), int(height)
+
+
+def _padding_fix(widget, width, height):
+    """The padding class that brings a widget up to the minimum target size.
+
+    Padding is added on both sides of an axis, so the padding already in use has
+    to be known before a larger one can be asked for: a Tk button starts with
+    padding of its own, and a smaller class would shrink it instead of growing it.
+    """
+    px = _padding_needed(widget, "x", width)
+    py = _padding_needed(widget, "y", height)
+    classes = []
+    if px is not None:
+        classes.append("px-" + px)
+    if py is not None:
+        classes.append("py-" + py)
+    if not classes:
+        return None
+    if len(classes) == 2 and px == py:
+        return "p-" + px
+    return " ".join(classes)
+
+
+def _padding_needed(widget, axis, size):
+    """The smallest theme padding that reaches the minimum, as a class suffix."""
+    short = max(0, TARGET_SIZE_PX - size)
+    if not short:
+        return None
+    current = _current_padding(widget, axis)
+    if current is None:
+        return None
+    wanted = current + (short + 1) // 2
+    for name, value in sorted(THEME["spacing"].items(), key=lambda item: item[1]):
+        if value >= wanted:
+            return name
+    return None
+
+
+def _current_padding(widget, axis):
+    """The padding a widget has on one axis, in pixels, or None when unknown."""
+    option = "padx" if axis == "x" else "pady"
+    if isinstance(widget, ttk.Widget):
+        try:
+            style = ttk.Style(widget)
+            name = widget.cget("style") or widget.winfo_class()
+            value = style.lookup(name, "padding")
+        except tk.TclError:
+            return None
+        return _padding_pixels(widget, value, axis)
+    value = _cget(widget, option)
+    return _padding_pixels(widget, value, axis)
+
+
+def _padding_pixels(widget, value, axis):
+    """One axis of a Tk padding value, in pixels: 8, "3m", "4 2", (4, 2)."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, (tuple, list)):
+        parts = [str(part) for part in value]
+    else:
+        parts = str(value).split()
+    if not parts:
+        return None
+    # Tk's padding is one value for all sides, two for (x, y), or four sides
+    if len(parts) >= 4:
+        chosen = parts[1] if axis == "x" else parts[0]
+    elif len(parts) == 2:
+        chosen = parts[0] if axis == "x" else parts[1]
+    else:
+        chosen = parts[0]
+    return _distance_pixels(widget, chosen)
+
+
+def _distance_pixels(widget, value):
+    """A Tk screen distance ("8", "3m", "2p") in pixels, or None."""
+    try:
+        return int(round(float(widget.tk.call("winfo", "fpixels", widget._w,
+                                              str(value)))))
+    except (tk.TclError, ValueError):
+        return None
+
+
+# --- focus ------------------------------------------------------------------
+
+def _takes_focus(widget):
+    value = _cget(widget, "takefocus")
+    text = "" if value is None else str(value).strip().lower()
+    if text in ("0", "false", "no"):
+        return False
+    if text in ("1", "true", "yes"):
+        return True
+    return widget.winfo_class() in _FOCUSABLE_CLASSES
+
+
+def _focus_changes_something(style):
+    rule = (style.get("states") or {}).get("focus") or {}
+    return any(key in rule for key in _FOCUS_VISIBLE_KEYS)
+
+
+def _tk_focus_ring(widget):
+    """True when Tk itself draws a ring around the widget as it takes the keyboard."""
+    try:
+        thickness = int(str(widget.cget("highlightthickness")))
+        colour = str(widget.cget("highlightcolor")).lower()
+        behind = str(widget.cget("highlightbackground")).lower()
+    except (tk.TclError, ValueError, TypeError):
+        return False
+    return thickness > 0 and colour != behind
+
+
+# --- saying the findings ----------------------------------------------------
+
+def _print_findings(findings):
+    if not findings:
+        print("No problems found.")
+        return
+    for index, finding in enumerate(findings):
+        if index:
+            print()
+        print(finding["problem"])
+        print(finding["why"])
+        print(finding["fix"])
+    print()
+    print(_findings_summary(findings))
+
+
+def _findings_summary(findings):
+    counts = {}
+    for finding in findings:
+        word = _KIND_WORDS.get(finding["kind"], finding["kind"])
+        counts[word] = counts.get(word, 0) + 1
+    parts = ["%d %s" % (count, word) for word, count in counts.items()]
+    return "%d problem%s found: %s." % (
+        len(findings), "" if len(findings) == 1 else "s", _join(parts))
+
+
 
 
 # Font tuple for Tk; a negative size means pixels

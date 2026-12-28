@@ -2636,5 +2636,365 @@ class DemoWindowTests(unittest.TestCase):
         self.assertIn("so lg is on", str(status[0].cget("text")))
 
 
+class AuditTests(unittest.TestCase):
+    """audit() says what is wrong, why it matters, and what to write instead."""
+
+    def setUp(self):
+        self.page = fresh(bg="bg-white")
+
+    def findings(self, kind=None):
+        found = uc.audit(ROOT, out=False)
+        if kind is None:
+            return found
+        return [finding for finding in found if finding["kind"] == kind]
+
+    def test_a_finding_is_three_lines_and_comes_back_as_data(self):
+        label = tk.Label(self.page, text="Use the email you signed up with")
+        uc.apply(label, "bg-white fg-slate-400 text-sm")
+        label.pack()
+        ROOT.update()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            found = uc.audit(ROOT)
+        printed = [line for line in buffer.getvalue().splitlines() if line]
+        self.assertEqual(len(found), 1)
+        # three lines for the finding, one for the count at the end
+        self.assertEqual(len(printed), 4)
+        self.assertIn("Use the email you signed up with", printed[0])
+        self.assertIn("2.6 to 1", printed[0])
+        self.assertIn("WCAG AA", printed[1])
+        self.assertTrue(printed[2].startswith("Replace fg-slate-400 with fg-"))
+        self.assertIn("1 problem found", printed[3])
+        finding = found[0]
+        self.assertEqual(finding["kind"], "contrast")
+        self.assertEqual(finding["widget"], str(label))
+        self.assertEqual(finding["replaces"], "fg-slate-400")
+        self.assertEqual(finding["classes"], "fg-slate-500")
+        self.assertAlmostEqual(finding["measured"]["ratio"], 2.56, places=2)
+        self.assertEqual(finding["measured"]["required"], 4.5)
+
+    def test_the_suggested_colour_really_raises_the_contrast_it_named(self):
+        label = tk.Label(self.page, text="Hint")
+        uc.apply(label, "bg-white fg-slate-400")
+        label.pack()
+        ROOT.update()
+        finding = self.findings("contrast")[0]
+        before = finding["measured"]["ratio"]
+        uc.apply(label, finding["classes"])
+        ROOT.update()
+        after = uc.contrast_ratio(label.cget("fg"), label.cget("bg"))
+        self.assertGreater(after, before)
+        self.assertGreaterEqual(after, finding["measured"]["required"])
+        self.assertAlmostEqual(finding["measured"]["fix_ratio"], after, places=2)
+        self.assertEqual(self.findings("contrast"), [])
+
+    def test_large_text_is_held_to_the_lower_ratio(self):
+        small = tk.Label(self.page, text="Small")
+        uc.apply(small, "bg-white fg-[#8a8a8a] text-sm")
+        small.pack()
+        large = tk.Label(self.page, text="Large")
+        uc.apply(large, "bg-white fg-[#8a8a8a] text-3xl")
+        large.pack()
+        ROOT.update()
+        reported = self.findings("contrast")
+        self.assertEqual([finding["widget"] for finding in reported], [str(small)])
+        self.assertEqual(reported[0]["measured"]["required"], 4.5)
+        # the same colour at 30 pixels is large text, so 3 to 1 is enough
+        self.assertGreaterEqual(uc.contrast_ratio("#8a8a8a", "#ffffff"), 3.0)
+
+    def test_a_ttk_widget_is_measured_from_the_colours_the_theme_paints(self):
+        label = ttk.Label(self.page, text="Ttk hint")
+        uc.apply(label, "fg-slate-400")
+        label.pack()
+        ROOT.update()
+        reported = self.findings("contrast")
+        self.assertEqual(len(reported), 1)
+        theme_background = ttk.Style(label).lookup("TLabel", "background")
+        self.assertEqual(reported[0]["measured"]["background"],
+                         theme_background.lower())
+
+    def test_text_on_a_transparent_background_is_left_alone(self):
+        label = tk.Label(self.page, text="Hint")
+        uc.apply(label, "bg-transparent fg-slate-400")
+        label.pack()
+        ROOT.update()
+        self.assertEqual(self.findings("contrast"), [])
+
+    def test_small_text_gets_a_size_that_fixes_it(self):
+        label = tk.Label(self.page, text="Terms")
+        uc.apply(label, "bg-white fg-slate-700 text-[10]")
+        label.pack()
+        ROOT.update()
+        finding = self.findings("text-size")[0]
+        self.assertEqual(finding["replaces"], "text-[10]")
+        self.assertEqual(finding["classes"], "text-xs")
+        self.assertIn("10 pixels tall", finding["problem"])
+        uc.apply(label, finding["classes"])
+        ROOT.update()
+        self.assertEqual(self.findings("text-size"), [])
+
+    def test_a_small_button_gets_padding_that_reaches_the_minimum(self):
+        button = tk.Button(self.page, text="x")
+        uc.apply(button, "bg-slate-100 fg-slate-900 px-0 py-0")
+        button.pack()
+        ROOT.update()
+        finding = self.findings("target-size")[0]
+        self.assertEqual(finding["widget"], str(button))
+        self.assertLess(finding["measured"]["width"], 24)
+        uc.apply(button, finding["classes"])
+        ROOT.update()
+        self.assertGreaterEqual(button.winfo_width(), 24)
+        self.assertGreaterEqual(button.winfo_height(), 24)
+        self.assertEqual(self.findings("target-size"), [])
+
+    def test_the_padding_fix_never_shrinks_a_button(self):
+        # a Tk button starts with padding of its own, so a smaller class would
+        # make it smaller instead of bringing it up to the minimum
+        button = tk.Button(self.page, text="a long enough label to be wide")
+        uc.apply(button, "bg-slate-100 fg-slate-900")
+        button.pack()
+        ROOT.update()
+        if button.winfo_height() >= uc.TARGET_SIZE_PX:
+            button.configure(pady=0)
+            ROOT.update()
+        finding = self.findings("target-size")
+        self.assertEqual(len(finding), 1)
+        before = (button.winfo_width(), button.winfo_height())
+        uc.apply(button, finding[0]["classes"])
+        ROOT.update()
+        self.assertGreaterEqual(button.winfo_height(), 24)
+        self.assertGreaterEqual(button.winfo_width(), before[0])
+
+    def test_a_rounded_button_with_nothing_on_focus_is_reported(self):
+        button = tk.Button(self.page, text="Continue")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 rounded-lg")
+        button.pack()
+        ROOT.update()
+        finding = self.findings("focus")[0]
+        self.assertEqual(finding["widget"], str(button))
+        self.assertEqual(finding["classes"], "focus:border-2 focus:border-blue-600")
+        self.assertIn("takes the keyboard", finding["problem"])
+
+    def test_the_focus_fix_draws_something_when_the_keyboard_arrives(self):
+        button = tk.Button(self.page, text="Continue")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 rounded-lg")
+        button.pack()
+        ROOT.update()
+        finding = self.findings("focus")[0]
+        self.assertEqual(button.cget("highlightthickness"), 0)
+        uc.apply(button, finding["classes"])
+        ROOT.update()
+        self.assertEqual(self.findings("focus"), [])
+        on, off = button._uc_focus
+        on()
+        ROOT.update()
+        # the corner masks now draw a two pixel edge in blue-600
+        self.assertEqual(button._uc_round["thickness"], 2)
+        self.assertEqual(button._uc_round["border"], "#2563eb")
+        off()
+        ROOT.update()
+        self.assertEqual(button._uc_round["thickness"], 0)
+
+    def test_the_focus_fix_turns_on_tks_own_ring_on_a_square_button(self):
+        button = tk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 ring-0")
+        button.pack()
+        ROOT.update()
+        self.assertEqual(str(button.cget("highlightthickness")), "0")
+        finding = self.findings("focus")[0]
+        # the ring was switched off on purpose, so the fix puts a ring back
+        self.assertEqual(finding["classes"], "focus:ring-2 focus:ring-blue-600")
+        uc.apply(button, finding["classes"])
+        on, off = button._uc_focus
+        on()
+        ROOT.update()
+        self.assertEqual(str(button.cget("highlightthickness")), "2")
+        self.assertEqual(button.cget("highlightcolor"), "#2563eb")
+        off()
+        ROOT.update()
+        self.assertEqual(str(button.cget("highlightthickness")), "0")
+
+    def test_a_focus_class_of_its_own_is_enough(self):
+        button = tk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white rounded-lg focus-bg-blue-800")
+        button.pack()
+        ROOT.update()
+        self.assertEqual(self.findings("focus"), [])
+
+    def test_tks_own_focus_ring_is_enough(self):
+        button = tk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2")
+        button.pack()
+        ROOT.update()
+        self.assertEqual(self.findings("focus"), [])
+
+    def test_a_ttk_button_is_not_judged_for_focus(self):
+        # ttk draws its own indicator, which tkwind cannot measure
+        button = ttk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white")
+        button.pack()
+        ROOT.update()
+        self.assertEqual(self.findings("focus"), [])
+
+    def test_a_widget_that_cannot_take_the_keyboard_is_not_judged(self):
+        button = tk.Button(self.page, text="Save")
+        uc.apply(button, "bg-blue-600 fg-white rounded-lg")
+        button.configure(takefocus=0)
+        button.pack()
+        ROOT.update()
+        self.assertEqual(self.findings("focus"), [])
+
+    def test_only_the_four_checks_are_ever_reported(self):
+        # a colour used as the only signal is not checked: tkwind knows colours,
+        # not what they mean, and a guess is worse than silence
+        label = tk.Label(self.page, text="Error", fg="red")
+        uc.apply(label, "bg-white fg-red-500 text-[9]")
+        label.pack()
+        button = tk.Button(self.page, text="x")
+        uc.apply(button, "bg-white px-0 py-0 rounded")
+        button.pack()
+        ROOT.update()
+        kinds = {finding["kind"] for finding in self.findings()}
+        self.assertTrue(kinds)
+        self.assertLessEqual(kinds, {"contrast", "text-size", "target-size", "focus"})
+
+    def test_every_contrast_fix_it_offers_passes_on_its_own_background(self):
+        checked = 0
+        for background in ("bg-white", "bg-slate-900"):
+            for foreground in ("fg-slate-200", "fg-slate-300", "fg-slate-400",
+                               "fg-slate-500", "fg-[#8a8a8a]", "fg-white"):
+                label = tk.Label(self.page, text="Hint")
+                uc.apply(label, "%s %s" % (background, foreground))
+                label.pack()
+                ROOT.update()
+                found = [finding for finding in uc.audit(ROOT, out=False)
+                         if finding["widget"] == str(label)
+                         and finding["kind"] == "contrast"]
+                if found:
+                    checked += 1
+                    required = found[0]["measured"]["required"]
+                    uc.apply(label, found[0]["classes"])
+                    ROOT.update()
+                    ratio = uc.contrast_ratio(label.cget("fg"), label.cget("bg"))
+                    self.assertGreaterEqual(
+                        ratio, required,
+                        "%s for %s on %s only reached %.2f"
+                        % (found[0]["classes"], foreground, background, ratio))
+                    self.assertEqual(
+                        [finding for finding in uc.audit(ROOT, out=False)
+                         if finding["widget"] == str(label)
+                         and finding["kind"] == "contrast"], [])
+                label.destroy()
+                ROOT.update()
+        self.assertGreater(checked, 4)
+
+    def test_a_real_window_is_clean_once_every_fix_is_applied(self):
+        card = tk.Frame(self.page)
+        uc.apply(card, "bg-white p-4")
+        card.pack(fill="both", expand=True)
+        hint = tk.Label(card, text="Use the email you signed up with")
+        uc.apply(hint, "bg-white fg-slate-400 text-sm")
+        hint.pack(anchor="w")
+        fine = tk.Label(card, text="Terms and privacy")
+        uc.apply(fine, "bg-white fg-slate-500 text-[10]")
+        fine.pack(anchor="w")
+        small = tk.Button(card, text="x")
+        uc.apply(small, "bg-slate-100 fg-slate-900 px-0 py-0")
+        small.pack(anchor="w")
+        save = tk.Button(card, text="Continue")
+        uc.apply(save, "bg-blue-600 fg-white px-4 py-2 rounded-lg")
+        save.pack(anchor="w")
+        ROOT.update()
+        found = uc.audit(ROOT, out=False)
+        self.assertEqual(sorted(finding["kind"] for finding in found),
+                         ["contrast", "focus", "target-size", "text-size"])
+        for finding in found:
+            uc.apply(ROOT.nametowidget(finding["widget"]), finding["classes"])
+        ROOT.update()
+        self.assertEqual(uc.audit(ROOT, out=False), [])
+
+    def test_a_colour_outside_the_theme_is_named_in_words_not_as_a_code(self):
+        label = ttk.Label(self.page, text="Ttk hint")
+        uc.apply(label, "fg-slate-400")
+        label.pack()
+        ROOT.update()
+        finding = self.findings("contrast")[0]
+        self.assertNotIn("#", finding["problem"])
+        self.assertIn("light", finding["problem"])
+
+    def test_a_widget_can_be_handed_over_instead_of_a_window(self):
+        card = tk.Frame(self.page)
+        uc.apply(card, "bg-white")
+        card.pack()
+        hint = tk.Label(card, text="Hint")
+        uc.apply(hint, "bg-white fg-slate-400")
+        hint.pack()
+        ROOT.update()
+        found = uc.audit(hint, out=False)
+        self.assertEqual([finding["widget"] for finding in found], [str(hint)])
+
+    def test_a_clean_window_has_nothing_to_say(self):
+        label = tk.Label(self.page, text="Sign in")
+        uc.apply(label, "bg-white fg-slate-900 text-base")
+        label.pack()
+        button = tk.Button(self.page, text="Continue")
+        uc.apply(button, "bg-blue-600 fg-white px-4 py-2 rounded-lg "
+                         "focus:border-2 focus:border-blue-600")
+        button.pack()
+        ROOT.update()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            found = uc.audit(ROOT)
+        self.assertEqual(found, [])
+        self.assertEqual(buffer.getvalue().strip(), "No problems found.")
+
+    def test_auditing_leaves_the_window_as_it_was(self):
+        label = tk.Label(self.page, text="Hint")
+        uc.apply(label, "bg-white fg-slate-400 text-[10]")
+        label.pack()
+        button = tk.Button(self.page, text="x")
+        uc.apply(button, "bg-slate-100 fg-slate-900 px-0 py-0 rounded")
+        button.pack()
+        ROOT.update()
+        def snapshot():
+            return [(str(widget), uc._cget(widget, "background"),
+                     uc._cget(widget, "foreground"), widget.winfo_width(),
+                     widget.winfo_height(), str(widget._uc_record["classes"]))
+                    for widget in uc._widgets_in(ROOT)]
+
+        before = snapshot()
+        uc.audit(ROOT, out=False)
+        ROOT.update()
+        self.assertEqual(before, snapshot())
+
+    def test_every_fix_it_names_is_a_class_tkwind_has(self):
+        label = tk.Label(self.page, text="Hint")
+        uc.apply(label, "bg-white fg-slate-300 text-[10]")
+        label.pack()
+        button = tk.Button(self.page, text="x")
+        uc.apply(button, "bg-slate-100 fg-slate-900 px-0 py-0 rounded")
+        button.pack()
+        ROOT.update()
+        found = self.findings()
+        self.assertEqual(len(found), 4)
+        for finding in found:
+            parsed = uc.parse(finding["classes"])  # raises on an unknown class
+            self.assertTrue(parsed)
+
+    def test_contrast_ratio_is_the_wcag_one(self):
+        self.assertAlmostEqual(uc.contrast_ratio("#000000", "#ffffff"), 21.0, places=2)
+        self.assertAlmostEqual(uc.contrast_ratio("black", "white"), 21.0, places=2)
+        self.assertAlmostEqual(uc.contrast_ratio("#ffffff", "#ffffff"), 1.0, places=2)
+        with self.assertRaises(ValueError):
+            uc.contrast_ratio("not a colour", "#ffffff")
+
+    def test_an_empty_window_says_so(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            found = uc.audit(ROOT)
+        self.assertEqual(found, [])
+        self.assertEqual(buffer.getvalue().strip(), "No problems found.")
+
+
 if __name__ == "__main__":
     unittest.main()

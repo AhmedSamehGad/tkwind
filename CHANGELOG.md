@@ -5,6 +5,29 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
 
 ## Unreleased
 
+### Audit
+
+- **`audit(window)`**: every widget in a window is checked, and each problem comes back as three
+  lines said once: what is wrong, why it matters, and the class string that puts it right, ready
+  to paste into that widget's own class string. The findings are returned as data as well, one
+  dictionary each, with the widget's path, the three lines, the class to paste, the class it
+  replaces and the numbers it was measured from. A widget can be handed over instead of a window,
+  and then it is checked along with everything inside it.
+- **What it measures**: the contrast of text against the background actually painted, against WCAG
+  AA at the text size in use (4.5 to 1, or 3 to 1 for text of 24 pixels or more, or 18.67 pixels
+  when bold); the size of anything clickable, against the 24 by 24 pixel minimum in WCAG 2.2 AA;
+  a widget that takes the keyboard and shows nothing when it does; and text under 12 pixels, the
+  smallest size the theme itself offers.
+- **Every fix is a class tkwind has, and it is measured**: the colour suggested is the nearest one
+  in the theme that reaches the ratio the finding named, and the padding suggested is worked out
+  from the padding already in use, so the widget grows to the minimum instead of shrinking under
+  a smaller class. The tests apply each fix and measure the result.
+- **What it leaves out, and says so**: a colour used as the only signal, a ttk widget's focus
+  indicator, the caret in a text widget, text on a transparent background and WCAG's spacing
+  exception are not judged, because tkwind cannot measure them. `README.md` lists each one beside
+  the checks it does make.
+- **`contrast_ratio(one, two)`**: the WCAG contrast ratio between two colours, from 1 to 21.
+
 ### Grid
 
 - **`grid`**: a container lays its children out in Tk's own grid. The children fill it row by
