@@ -23,6 +23,8 @@ cannot antialias a Canvas polygon, so the corners would be jagged without it.
 pip install tkwind
 ```
 
+That installs the current release, 0.2.1.
+
 Python 3.9 or newer. Tkinter ships with Python; on some Linux distributions you also need
 the system package (`sudo apt install python3-tk`). Pillow comes with tkwind, because the
 rounded corners are drawn as images.
@@ -598,7 +600,9 @@ reach the minimum size.
 
 Every demo is one file in `demos/`, runs from the repository root, and imports the checkout it
 sits in, so none of them needs tkwind installed to be run from a clone. Each one's docstring says
-what it shows.
+what it shows. They ship with the source as well as living in the repository, so
+`pip download --no-binary :all: tkwind` unpacks them too. The scripts that used to sit loose in the
+repository root and in `examples/` are all here now.
 
 | Demo | Run it | What it shows |
 | --- | --- | --- |
@@ -688,7 +692,7 @@ PyPI with trusted publishing, so no API token is stored in the repository. The w
 
 ## Status
 
-tkwind is at 0.2.0 and is still being worked on. More of the Tailwind utility set is added
+tkwind is at 0.2.1 and is still being worked on. More of the Tailwind utility set is added
 over time, working towards covering all of it.
 
 ## Licence

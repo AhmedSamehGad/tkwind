@@ -3,7 +3,11 @@
 Released versions before 0.1.5 are recorded on the PyPI release page:
 <https://pypi.org/project/tkwind/#history>.
 
-## Unreleased
+## 0.2.1
+
+The audit, the two keys that speak and apply it, and the demos gathered into one folder.
+Nothing that was in 0.2.0 changes: every class string that worked there draws the same, and the
+new work sits beside it.
 
 ### Audit
 
@@ -22,11 +26,33 @@ Released versions before 0.1.5 are recorded on the PyPI release page:
   in the theme that reaches the ratio the finding named, and the padding suggested is worked out
   from the padding already in use, so the widget grows to the minimum instead of shrinking under
   a smaller class. The tests apply each fix and measure the result.
+- **Every finding says where the widget was styled**: the file and the line, taken from the first
+  frame outside tkwind's own code as `apply()` runs, so a finding points into your source and never
+  at the library's insides. The location is in the spoken lines and in each returned dictionary.
+  It is recorded once, when the widget is first styled, at about 5 microseconds per widget, and
+  `capture_sites(False)` turns it off for a window that would rather not pay it; a finding whose
+  location was not recorded then says what is wrong without one rather than guessing.
 - **What it leaves out, and says so**: a colour used as the only signal, a ttk widget's focus
   indicator, the caret in a text widget, text on a transparent background and WCAG's spacing
   exception are not judged, because tkwind cannot measure them. `README.md` lists each one beside
   the checks it does make.
 - **`contrast_ratio(one, two)`**: the WCAG contrast ratio between two colours, from 1 to 21.
+
+### Keys
+
+- **Ctrl+Shift+A** speaks the audit of the window it is pressed on: the count first, then each
+  finding in its three lines, and a window with nothing wrong says `No problems found.` The
+  printout happens either way; the key adds the voice.
+- **Ctrl+Shift+F** puts every class the audit suggested on the widget it belongs to, audits the
+  window again, and writes a corrected copy of the source beside the original, named
+  `<name>.audit-fixed<extension>`. It says two lines: what was fixed, and where the copy went. The
+  original file is never opened for writing, and nothing is written on import, on audit or on any
+  other path: only the keypress writes. A class string that is not on its line verbatim, because it
+  was built from variables or spread over two `apply()` calls, is left exactly as it was, and the
+  spoken line says how many classes could not be placed there.
+- **Both keys answer on every window tkwind styles**, not only on a window that carries the
+  `describe` marker. The marker still decides which windows read themselves out when they open, so
+  a window without it stays quiet until a key asks.
 
 ### Grid
 
